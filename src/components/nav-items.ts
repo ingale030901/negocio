@@ -1,0 +1,166 @@
+import {
+  BadgePercent,
+  Boxes,
+  CalendarClock,
+  ChartColumn,
+  Landmark,
+  LayoutDashboard,
+  ReceiptText,
+  ScanBarcode,
+  ShoppingCart,
+  TriangleAlert,
+  Truck,
+  Users,
+  UsersRound,
+  Wallet,
+  Warehouse,
+  type LucideIcon,
+} from "lucide-react";
+
+export type NavItem = {
+  href: string;
+  label: string;
+  icon: LucideIcon;
+  description: string;
+  badge?: string;
+};
+
+export type NavGroup = {
+  label: string;
+  items: NavItem[];
+};
+
+export const NAV_GROUPS: NavGroup[] = [
+  {
+    label: "Día a día",
+    items: [
+      {
+        href: "/",
+        label: "Inicio",
+        icon: LayoutDashboard,
+        description: "Resumen general del negocio",
+      },
+      {
+        href: "/vender",
+        label: "Vender",
+        icon: ScanBarcode,
+        description: "Punto de venta rápido",
+        badge: "POS",
+      },
+      {
+        href: "/caja",
+        label: "Caja",
+        icon: Landmark,
+        description: "Apertura, cierre y efectivo",
+      },
+    ],
+  },
+  {
+    label: "Inventario",
+    items: [
+      {
+        href: "/productos",
+        label: "Productos",
+        icon: Boxes,
+        description: "Altas, precios y existencias",
+      },
+      {
+        href: "/almacenes",
+        label: "Almacenes e IPV",
+        icon: Warehouse,
+        description: "Stock por almacén, entradas y salidas",
+      },
+      {
+        href: "/compras",
+        label: "Compras",
+        icon: ShoppingCart,
+        description: "Entrada de mercancía y proveedores",
+      },
+      {
+        href: "/perdidas",
+        label: "Pérdidas",
+        icon: TriangleAlert,
+        description: "Mermas, roturas y vencidos",
+      },
+      {
+        href: "/vencimientos",
+        label: "Vencimientos",
+        icon: CalendarClock,
+        description: "Productos próximos a caducar",
+      },
+    ],
+  },
+  {
+    label: "Operaciones",
+    items: [
+      {
+        href: "/ventas",
+        label: "Ventas",
+        icon: Wallet,
+        description: "Historial, órdenes abiertas y notas",
+      },
+      {
+        href: "/gastos",
+        label: "Gastos",
+        icon: ReceiptText,
+        description: "Gastos fijos y operativos",
+      },
+      {
+        href: "/impuestos",
+        label: "Impuestos",
+        icon: BadgePercent,
+        description: "Vencimientos y pagos de impuestos",
+      },
+    ],
+  },
+  {
+    label: "Personas",
+    items: [
+      {
+        href: "/clientes",
+        label: "Clientes",
+        icon: Users,
+        description: "Fiados, cobros y cartera",
+      },
+      {
+        href: "/proveedores",
+        label: "Proveedores",
+        icon: Truck,
+        description: "Contactos y compras por proveedor",
+      },
+      {
+        href: "/empleados",
+        label: "Empleados",
+        icon: UsersRound,
+        description: "Equipo, turnos, salarios y pagos",
+      },
+    ],
+  },
+  {
+    label: "Análisis",
+    items: [
+      {
+        href: "/reportes",
+        label: "Reportes",
+        icon: ChartColumn,
+        description: "Resultados por semana y mes",
+      },
+    ],
+  },
+];
+
+export const NAV_ITEMS: NavItem[] = NAV_GROUPS.flatMap((group) => group.items);
+
+const MOBILE_HREFS = ["/", "/vender", "/ventas", "/caja", "/reportes"];
+
+export const MOBILE_NAV: NavItem[] = MOBILE_HREFS.map(
+  (href) => NAV_ITEMS.find((item) => item.href === href) ?? NAV_ITEMS[0]
+);
+
+export function findNavItem(pathname: string): NavItem | undefined {
+  return (
+    NAV_ITEMS.find((item) =>
+      item.href === "/" ? pathname === "/" : pathname.startsWith(item.href)
+    ) ?? NAV_ITEMS[0]
+  );
+}

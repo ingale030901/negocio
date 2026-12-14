@@ -1,0 +1,280 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Category {
+  id       String    @id @default(cuid())
+  name     String    @unique
+  products Product[]
+}
+
+model Warehouse {
+  id        String          @id @default(cuid())
+  name      String          @unique
+  type      String          @default("WAREHOUSE") // WAREHOUSE | STORE (IPV)
+  address   String?
+  notes     String?
+  active    Boolean         @default(true)
+  createdAt DateTime        @default(now())
+  updatedAt DateTime        @updatedAt
+  stocks    StockLevel[]
+  movements Movement[]      @relation("MovementWarehouse")
+  stockFrom StockMovement[] @relation("StockFrom")
+  stockTo   StockMovement[] @relation("StockTo")
+
+  @@index([type])
+}
+
+model Product {
+  id             String          @id @default(cuid())
+  name           String
+  sku            String?         @unique
+  unit           String?
+  categoryId     String?
+  category       Category?       @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  quantity       Int             @default(0)
+  minStock       Int             @default(5)
+  costPrice      Float           @default(0)
+  salePrice      Float           @default(0)
+  currency       String          @default("CUP")
+  expirationDate DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  items          MovementItem[]
+  stockLevels    StockLevel[]
+  stockMovements StockMovement[]
+
+  @@index([expirationDate])
+}
+
+model StockLevel {
+  id          String    @id @default(cuid())
+  productId   String
+  product     Product   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  warehouseId String
+  warehouse   Warehouse @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  quantity    Int       @default(0)
+  updatedAt   DateTime  @updatedAt
+
+  @@unique([productId, warehouseId])
+  @@index([warehouseId])
+}
+
+model StockMovement {
+  id              String     @id @default(cuid())
+  type            String // ENTRY | EXIT | TRANSFER | SALE | LOSS | RETURN | ADJUSTMENT
+  productId       String
+  product         Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  quantity        Int
+  fromWarehouseId String?
+  fromWarehouse   Warehouse? @relation("StockFrom", fields: [fromWarehouseId], references: [id], onDelete: SetNull)
+  toWarehouseId   String?
+  toWarehouse     Warehouse? @relation("StockTo", fields: [toWarehouseId], references: [id], onDelete: SetNull)
+  unitCost        Float      @default(0)
+  referenceType   String?
+  referenceId     String?
+  notes           String?
+  date            DateTime   @default(now())
+  createdAt       DateTime   @default(now())
+  employeeId      String?
+  employee        Employee?  @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+
+  @@index([date])
+  @@index([productId])
+  @@index([referenceId])
+}
+
+model Customer {
+  id        String            @id @default(cuid())
+  name      String
+  phone     String?
+  address   String?
+  notes     String?
+  createdAt DateTime          @default(now())
+  updatedAt DateTime          @updatedAt
+  movements Movement[]
+  payments  CustomerPayment[]
+
+  @@index([name])
+}
+
+model Supplier {
+  id        String     @id @default(cuid())
+  name      String
+  contact   String?
+  phone     String?
+  notes     String?
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  movements Movement[]
+
+  @@index([name])
+}
+
+model Employee {
+  id             String          @id @default(cuid())
+  name           String
+  position       String          @default("Vendedor")
+  phone          String?
+  email          String?
+  address        String?
+  salary         Float           @default(0)
+  salaryCurrency String          @default("CUP")
+  payFrequency   String          @default("MONTHLY") // MONTHLY | WEEKLY | DAILY
+  paymentMethod  String          @default("CASH") // CASH | TRANSFER
+  workMode       String          @default("FULL_TIME") // FULL_TIME | PART_TIME | SHIFT
+  status         String          @default("ACTIVE") // ACTIVE | INACTIVE
+  hireDate       DateTime?
+  notes          String?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  shifts         WorkShift[]
+  movements      Movement[]
+  stockMovements StockMovement[]
+  expenses       Expense[]
+  cashSessions   CashSession[]
+
+  @@index([status])
+  @@index([name])
+}
+
+model WorkShift {
+  id           String        @id @default(cuid())
+  employeeId   String
+  employee     Employee      @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  startAt      DateTime
+  endAt        DateTime
+  status       String        @default("SCHEDULED") // SCHEDULED | ACTIVE | COMPLETED | ABSENT
+  notes        String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  cashSessions CashSession[]
+
+  @@index([startAt])
+  @@index([employeeId, startAt])
+}
+
+model Tax {
+  id          String   @id @default(cuid())
+  name        String
+  amount      Float
+  currency    String   @default("CUP")
+  frequency   String   @default("MONTHLY") // MONTHLY | QUARTERLY | YEARLY | ONE_TIME
+  dueDate     DateTime
+  status      String   @default("PENDING") // PENDING | PAID
+  paidAt      DateTime?
+  periodLabel String?
+  notes       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@index([dueDate])
+  @@index([status])
+}
+
+model Movement {
+  id            String         @id @default(cuid())
+  type          String
+  status        String         @default("COMPLETED") // COMPLETED | OPEN | CANCELLED
+  date          DateTime       @default(now())
+  dueDate       DateTime?
+  notes         String?
+  currency      String         @default("CUP")
+  paymentMethod String         @default("CASH")
+  paidAmount    Float          @default(0)
+  customerId    String?
+  customer      Customer?      @relation(fields: [customerId], references: [id], onDelete: SetNull)
+  supplierId    String?
+  supplier      Supplier?      @relation(fields: [supplierId], references: [id], onDelete: SetNull)
+  employeeId    String?
+  employee      Employee?      @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  warehouseId   String?
+  warehouse     Warehouse?     @relation("MovementWarehouse", fields: [warehouseId], references: [id], onDelete: SetNull)
+  cashSessionId String?
+  cashSession   CashSession?   @relation(fields: [cashSessionId], references: [id], onDelete: SetNull)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @default(now()) @updatedAt
+  items         MovementItem[]
+
+  @@index([type, date])
+  @@index([status])
+  @@index([customerId])
+  @@index([supplierId])
+  @@index([employeeId])
+  @@index([createdAt])
+}
+
+model MovementItem {
+  id         String   @id @default(cuid())
+  movementId String
+  movement   Movement @relation(fields: [movementId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id])
+  quantity   Int
+  unitPrice  Float    @default(0)
+  unitCost   Float    @default(0)
+}
+
+model CustomerPayment {
+  id            String       @id @default(cuid())
+  customerId    String
+  customer      Customer     @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  amount        Float
+  currency      String       @default("CUP")
+  method        String       @default("CASH")
+  date          DateTime     @default(now())
+  notes         String?
+  createdAt     DateTime     @default(now())
+  cashSessionId String?
+  cashSession   CashSession? @relation(fields: [cashSessionId], references: [id], onDelete: SetNull)
+
+  @@index([customerId, date])
+}
+
+model Expense {
+  id            String       @id @default(cuid())
+  category      String
+  description   String?
+  amount        Float
+  currency      String       @default("CUP")
+  method        String       @default("CASH")
+  date          DateTime     @default(now())
+  createdAt     DateTime     @default(now())
+  employeeId    String?
+  employee      Employee?    @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  cashSessionId String?
+  cashSession   CashSession? @relation(fields: [cashSessionId], references: [id], onDelete: SetNull)
+
+  @@index([date])
+  @@index([employeeId])
+}
+
+model CashSession {
+  id           String            @id @default(cuid())
+  openedAt     DateTime          @default(now())
+  closedAt     DateTime?
+  autoCloseAt  DateTime?
+  autoClosed   Boolean           @default(false)
+  openingCUP   Float             @default(0)
+  openingUSD   Float             @default(0)
+  countedCUP   Float?
+  countedUSD   Float?
+  notes        String?
+  employeeId   String?
+  employee     Employee?         @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+  workShiftId  String?
+  workShift    WorkShift?        @relation(fields: [workShiftId], references: [id], onDelete: SetNull)
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+  movements    Movement[]
+  expenses     Expense[]
+  payments     CustomerPayment[]
+
+  @@index([openedAt])
+  @@index([autoCloseAt])
+}
