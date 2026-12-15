@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma";
-import { toNumber } from "@/lib/format";
+import { APP_TIME_ZONE, toNumber } from "@/lib/format";
 import type { Currency } from "@/lib/types";
 import type { Prisma } from "@prisma/client";
 
@@ -441,9 +441,11 @@ export async function getCashSessions(): Promise<{
       ? `${session.workShift.startAt.toLocaleTimeString("es-ES", {
           hour: "2-digit",
           minute: "2-digit",
+          timeZone: APP_TIME_ZONE,
         })} – ${session.workShift.endAt.toLocaleTimeString("es-ES", {
           hour: "2-digit",
           minute: "2-digit",
+          timeZone: APP_TIME_ZONE,
         })}`
       : null,
     summary: summarizeWindow(session, movements, expenses, payments),

@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { UserMenu } from "@/components/user-menu";
 import { CommandPalette } from "@/components/command-palette";
 import {
   findNavItem,
@@ -35,6 +36,7 @@ function getTodayLabel() {
     weekday: "long",
     day: "numeric",
     month: "long",
+    timeZone: "Etc/GMT+5",
   });
 }
 
@@ -247,9 +249,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </p>
                 <div className="hidden h-8 w-px bg-border/60 lg:block" />
                 <ThemeToggle compact />
-                <span className="flex size-10 items-center justify-center rounded-2xl bg-card font-heading text-xs font-bold text-primary shadow-[var(--shadow-soft-sm)]">
-                  MN
-                </span>
+                <UserMenu />
               </div>
             </div>
           </header>
@@ -328,8 +328,12 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="no-scrollbar mt-6 flex-1 overflow-y-auto pb-6">
               <NavLinks onNavigate={() => setMobileOpen(false)} />
             </div>
-            <div className="border-t border-sidebar-border/60 pt-3">
+            <div className="space-y-2 border-t border-sidebar-border/60 pt-3">
               <ThemeToggle />
+              <div className="flex items-center justify-between gap-2 rounded-2xl bg-card/60 px-2 py-1.5">
+                <UserMenu compact />
+                <span className="text-[0.66rem] text-muted-foreground">Tu cuenta</span>
+              </div>
             </div>
           </aside>
         </div>

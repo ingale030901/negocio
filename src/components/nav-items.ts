@@ -1,8 +1,8 @@
 import {
   BadgePercent,
-  Boxes,
   CalendarClock,
   ChartColumn,
+  ChefHat,
   Landmark,
   LayoutDashboard,
   ReceiptText,
@@ -59,16 +59,16 @@ export const NAV_GROUPS: NavGroup[] = [
     label: "Inventario",
     items: [
       {
-        href: "/productos",
-        label: "Productos",
-        icon: Boxes,
-        description: "Altas, precios y existencias",
-      },
-      {
         href: "/almacenes",
         label: "Almacenes e IPV",
         icon: Warehouse,
-        description: "Stock por almacén, entradas y salidas",
+        description: "Stock por almacén, productos y entradas",
+      },
+      {
+        href: "/elaboracion",
+        label: "Elaboración",
+        icon: ChefHat,
+        description: "Fichas técnicas, recetas y producción",
       },
       {
         href: "/compras",

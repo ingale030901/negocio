@@ -1116,7 +1116,7 @@ export async function getAnalytics(rawPeriod?: string) {
       text: `Tu margen bruto es ${current.CUP.margin.toFixed(
         1
       )}%. Revisa precios y costos.`,
-      href: "/productos",
+      href: "/almacenes",
       action: "Revisar precios",
     });
   }

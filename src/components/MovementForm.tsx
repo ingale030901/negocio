@@ -79,6 +79,8 @@ export function MovementForm({
   const [reason, setReason] = useState<string>(LOSS_REASONS[0]);
   const [notes, setNotes] = useState("");
   const [date, setDate] = useState(today);
+  const [attachment, setAttachment] = useState<string | null>(null);
+  const [attachmentName, setAttachmentName] = useState("");
   const [message, setMessage] = useState<{ error?: string; success?: string }>(
     {}
   );
@@ -137,6 +139,26 @@ export function MovementForm({
     setMessage({});
   }
 
+  function handleAttachmentChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setMessage({ error: "Selecciona una imagen válida." });
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      setAttachment(String(reader.result));
+      setAttachmentName(file.name);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function clearAttachment() {
+    setAttachment(null);
+    setAttachmentName("");
+  }
+
   function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (rows.some((row) => !row.productId)) {
@@ -174,13 +196,17 @@ export function MovementForm({
       formData.set("paymentMethod", paymentMethod);
       formData.set("supplierId", supplierId === "none" ? "" : supplierId);
     }
+    if (type === "PURCHASE" && attachment) {
+      formData.set("attachment", attachment);
+      formData.set("attachmentName", attachmentName);
+    }
     for (const item of rows) {
       formData.append("productId", item.productId);
       formData.append("quantity", item.quantity);
       formData.append("unitPrice", item.unitPrice);
     }
 
-    startTransition(async () => {
+  startTransition(async () => {
       const result = await actions[type](formData);
       if (result?.error) {
         setMessage({ error: result.error });
@@ -197,6 +223,8 @@ export function MovementForm({
       setPaymentMethod("CASH");
       setSupplierId("none");
       setEmployeeId("none");
+      setAttachment(null);
+      setAttachmentName("");
       router.refresh();
     });
   }
@@ -478,6 +506,43 @@ export function MovementForm({
               </button>
             ))}
           </div>
+        </div>
+      )}
+
+      {type === "PURCHASE" && (
+        <div className="space-y-1.5">
+          <Label htmlFor="movement-attachment" className="text-xs">
+            Comprobante (foto del vale o factura)
+          </Label>
+          <div className="flex items-center gap-2">
+            <input
+              id="movement-attachment"
+              type="file"
+              accept="image/*"
+              className="block w-full text-sm text-muted-foreground file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-sm file:font-semibold file:bg-primary file:text-primary-foreground hover:file:bg-primary/90"
+              onChange={handleAttachmentChange}
+            />
+            {attachment && (
+              <div className="flex flex-col items-center gap-1">
+                <img
+                  src={attachment}
+                  alt="Comprobante"
+                  className="max-w-[160px] max-h-[120px] rounded-xl border border-border/60 object-cover"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={clearAttachment}
+                >
+                  Quitar
+                </Button>
+              </div>
+            )}
+          </div>
+          <p className="text-[0.62rem] text-muted-foreground">
+            Adjunta la foto del vale o factura de esta entrada.
+          </p>
         </div>
       )}
 

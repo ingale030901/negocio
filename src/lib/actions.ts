@@ -6,6 +6,8 @@ import {
   type Currency,
   type MovementType,
   type PaymentMethod,
+  type ProductType,
+  PRODUCT_TYPES,
   isCurrency,
   isPaymentMethod,
 } from "@/lib/types";
@@ -15,6 +17,16 @@ import {
   ensureInventorySetup,
 } from "@/lib/inventory";
 import { autoCloseDueSessions } from "@/lib/finance";
+import { accrueCurrentTaxes, accrueTaxForPeriod, currentPeriod } from "@/lib/tax";
+import {
+  aggregateRequirements,
+  expandProductRequirements,
+  recipeMapOf,
+  recipeWouldCycle,
+  unitMapOf,
+  type RecipeRequirement,
+} from "@/lib/recipe-tree";
+import { convertQuantity, roundQuantity, unitLabel } from "@/lib/units";
 
 const BUSINESS_PATHS = [
   "/",
@@ -22,7 +34,7 @@ const BUSINESS_PATHS = [
   "/ventas",
   "/compras",
   "/perdidas",
-  "/productos",
+  "/elaboracion",
   "/vencimientos",
   "/reportes",
   "/clientes",
@@ -80,18 +92,42 @@ export async function createProduct(formData: FormData) {
 
   const expirationRaw = str(formData.get("expirationDate"));
   const categoryId = str(formData.get("categoryId")) || null;
+  const rawType = str(formData.get("type"));
+  const type: ProductType = PRODUCT_TYPES.includes(rawType as ProductType)
+    ? (rawType as ProductType)
+    : "SIMPLE";
+  const initialQuantity = Math.max(0, roundQuantity(num(formData.get("quantity"))));
 
   try {
-    await prisma.product.create({
+    const inventory = await ensureInventorySetup();
+    const targetWarehouseId = str(formData.get("warehouseId"));
+    const requestedWarehouse = targetWarehouseId
+      ? await prisma.warehouse.findUnique({ where: { id: targetWarehouseId } })
+      : null;
+    const warehouse = requestedWarehouse ?? inventory.main;
+    if (warehouse.type === "STORE") {
+      return {
+        error:
+          "El IPV no crea productos: se llena automáticamente con los productos de los demás almacenes.",
+      };
+    }
+
+    const warehouses = await prisma.warehouse.findMany({
+      where: { active: true },
+      select: { id: true },
+    });
+
+    const product = await prisma.product.create({
       data: {
         name,
         sku: str(formData.get("sku")) || null,
+        type,
         unit: str(formData.get("unit")) || null,
-        quantity: Math.max(0, Math.round(num(formData.get("quantity")))),
+        quantity: 0,
         minStock:
           str(formData.get("minStock")) === ""
             ? 5
-            : Math.max(0, Math.round(num(formData.get("minStock")))),
+            : Math.max(0, roundQuantity(num(formData.get("minStock")))),
         costPrice: Math.max(0, num(formData.get("costPrice"))),
         salePrice: Math.max(0, num(formData.get("salePrice"))),
         currency: currencyOf(str(formData.get("currency"))),
@@ -99,9 +135,42 @@ export async function createProduct(formData: FormData) {
         categoryId,
       },
     });
-    await ensureInventorySetup();
+
+    await prisma.$transaction(async (tx) => {
+      // Todos los almacenes (incluido el IPV) reciben el producto en su
+      // catálogo con stock 0; el IPV siempre refleja el catálogo global.
+      for (const item of warehouses) {
+        await tx.stockLevel.upsert({
+          where: {
+            productId_warehouseId: {
+              productId: product.id,
+              warehouseId: item.id,
+            },
+          },
+          update: {},
+          create: {
+            productId: product.id,
+            warehouseId: item.id,
+            quantity: 0,
+          },
+        });
+      }
+      if (initialQuantity > 0) {
+        await applyStockChange(tx, {
+          productId: product.id,
+          warehouseId: warehouse.id,
+          delta: initialQuantity,
+          type: "ENTRY",
+          unitCost: Math.max(0, num(formData.get("costPrice"))),
+          referenceType: "PRODUCT",
+          referenceId: product.id,
+          notes: "Saldo inicial al crear el producto",
+        });
+      }
+    });
+
     revalidateBusiness();
-    return { ok: true };
+    return { ok: true, id: product.id };
   } catch {
     return { error: "No se pudo crear el producto (¿SKU duplicado?)" };
   }
@@ -111,61 +180,31 @@ export async function updateProduct(id: string, formData: FormData) {
   const name = str(formData.get("name"));
   if (!name) return { error: "El nombre es obligatorio" };
 
+  const rawType = str(formData.get("type"));
+
   try {
-    const inventory = await ensureInventorySetup();
     const existing = await prisma.product.findUnique({ where: { id } });
     if (!existing) return { error: "Producto no encontrado" };
 
-    const newQuantity = Math.max(
-      0,
-      Math.round(num(formData.get("quantity")))
-    );
-    const delta = newQuantity - existing.quantity;
-    const level = await prisma.stockLevel.findUnique({
-      where: {
-        productId_warehouseId: {
-          productId: id,
-          warehouseId: inventory.main.id,
-        },
+    await prisma.product.update({
+      where: { id },
+      data: {
+        name,
+        sku: str(formData.get("sku")) || null,
+        type: PRODUCT_TYPES.includes(rawType as ProductType)
+          ? rawType
+          : existing.type,
+        unit: str(formData.get("unit")) || null,
+        minStock:
+          str(formData.get("minStock")) === ""
+            ? 5
+            : Math.max(0, roundQuantity(num(formData.get("minStock")))),
+        costPrice: Math.max(0, num(formData.get("costPrice"))),
+        salePrice: Math.max(0, num(formData.get("salePrice"))),
+        currency: currencyOf(str(formData.get("currency"))),
+        expirationDate: parseOptionalDate(str(formData.get("expirationDate"))),
+        categoryId: str(formData.get("categoryId")) || null,
       },
-    });
-    if (delta < 0 && (level?.quantity ?? 0) + delta < 0) {
-      return {
-        error:
-          "No puedes dejar el almacén principal con stock negativo. Ajusta el inventario desde Almacenes.",
-      };
-    }
-
-    await prisma.$transaction(async (tx) => {
-      await tx.product.update({
-        where: { id },
-        data: {
-          name,
-          sku: str(formData.get("sku")) || null,
-          unit: str(formData.get("unit")) || null,
-          minStock:
-            str(formData.get("minStock")) === ""
-              ? 5
-              : Math.max(0, Math.round(num(formData.get("minStock")))),
-          costPrice: Math.max(0, num(formData.get("costPrice"))),
-          salePrice: Math.max(0, num(formData.get("salePrice"))),
-          currency: currencyOf(str(formData.get("currency"))),
-          expirationDate: parseOptionalDate(str(formData.get("expirationDate"))),
-          categoryId: str(formData.get("categoryId")) || null,
-        },
-      });
-      if (delta !== 0) {
-        await applyStockChange(tx, {
-          productId: id,
-          warehouseId: inventory.main.id,
-          delta,
-          type: "ADJUSTMENT",
-          unitCost: Number(existing.costPrice),
-          referenceType: "PRODUCT",
-          referenceId: id,
-          notes: "Ajuste manual desde la edición del producto",
-        });
-      }
     });
     revalidateBusiness();
     return { ok: true };
@@ -181,6 +220,236 @@ export async function deleteProduct(id: string) {
     return { ok: true };
   } catch {
     return { error: "No se pudo eliminar (tiene movimientos asociados)" };
+  }
+}
+
+type RecipeItemInput = {
+  productId: string;
+  quantity: number;
+  unit: string | null;
+};
+
+function parseRecipeItems(formData: FormData): RecipeItemInput[] {
+  const productIds = formData.getAll("itemProductId").map(String);
+  const quantities = formData.getAll("itemQuantity").map(Number);
+  const units = formData.getAll("itemUnit").map(String);
+  const items: RecipeItemInput[] = [];
+
+  productIds.forEach((productId, index) => {
+    if (!productId) return;
+    const rawQuantity = quantities[index] ?? 0;
+    const quantity = roundQuantity(rawQuantity, 6);
+    if (!Number.isFinite(quantity) || quantity <= 0) return;
+    const unitRaw = (units[index] ?? "").trim();
+    items.push({ productId, quantity, unit: unitRaw || null });
+  });
+
+  return items;
+}
+
+async function saveRecipe(id: string | null, formData: FormData) {
+  const name = str(formData.get("name"));
+  const productId = str(formData.get("productId"));
+  const warehouseId = str(formData.get("warehouseId"));
+  const notes = str(formData.get("notes")) || null;
+  const active = str(formData.get("active")) !== "false";
+  const rawItems = parseRecipeItems(formData);
+
+  if (!name) return { error: "Ponle nombre a la ficha técnica." };
+  if (!productId) return { error: "Selecciona el producto elaborado." };
+  if (!warehouseId) return { error: "Selecciona el almacén de insumos." };
+  if (rawItems.length === 0) {
+    return { error: "Agrega al menos un insumo a la ficha técnica." };
+  }
+  if (rawItems.some((item) => item.productId === productId)) {
+    return { error: "Un producto no puede consumirse a sí mismo." };
+  }
+
+  try {
+    const [product, warehouse, allProducts, allRecipes] = await Promise.all([
+      prisma.product.findUnique({ where: { id: productId } }),
+      prisma.warehouse.findUnique({ where: { id: warehouseId } }),
+      prisma.product.findMany({
+        select: { id: true, name: true, unit: true, costPrice: true, currency: true },
+      }),
+      prisma.recipe.findMany({ include: { items: true } }),
+    ]);
+
+    if (!product) return { error: "Producto elaborado no encontrado." };
+    if (!warehouse) return { error: "Almacén de insumos no encontrado." };
+
+    const productById = new Map(allProducts.map((item) => [item.id, item]));
+    const unitByProduct = unitMapOf(allProducts);
+    const inputs = rawItems
+      .map((item) => productById.get(item.productId))
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    if (inputs.length !== rawItems.length) {
+      return { error: "Uno de los insumos ya no existe." };
+    }
+    if (inputs.some((input) => input.currency !== product.currency)) {
+      return {
+        error:
+          "Todos los insumos deben estar en la misma moneda que el producto elaborado.",
+      };
+    }
+
+    const mergedItems = new Map<string, RecipeItemInput>();
+    for (const item of rawItems) {
+      const inputProduct = productById.get(item.productId)!;
+      const itemUnit = item.unit ?? inputProduct.unit;
+      const inProductUnit = convertQuantity(
+        item.quantity,
+        itemUnit,
+        inputProduct.unit
+      );
+      if (inProductUnit === null) {
+        return {
+          error: `La unidad "${unitLabel(itemUnit)}" no es compatible con "${inputProduct.name}" (se mide en ${unitLabel(inputProduct.unit)}).`,
+        };
+      }
+      const existing = mergedItems.get(item.productId);
+      if (existing) {
+        const existingUnit = existing.unit ?? inputProduct.unit;
+        const existingInProductUnit =
+          convertQuantity(existing.quantity, existingUnit, inputProduct.unit) ??
+          existing.quantity;
+        const totalInProductUnit = roundQuantity(
+          existingInProductUnit + inProductUnit,
+          6
+        );
+        const back = convertQuantity(
+          totalInProductUnit,
+          inputProduct.unit,
+          existingUnit
+        );
+        existing.quantity = roundQuantity(back ?? totalInProductUnit, 6);
+      } else {
+        mergedItems.set(item.productId, { ...item });
+      }
+    }
+    const items = [...mergedItems.values()];
+
+    const recipeByProduct = recipeMapOf(
+      allRecipes.map((recipe) => ({
+        id: recipe.id,
+        productId: recipe.productId,
+        warehouseId: recipe.warehouseId,
+        active: recipe.active,
+        productUnit: unitByProduct.get(recipe.productId) ?? null,
+        items: recipe.items.map((item) => ({
+          productId: item.productId,
+          quantity: item.quantity,
+          unit: item.unit,
+        })),
+      }))
+    );
+    if (recipeWouldCycle(productId, items, recipeByProduct)) {
+      return {
+        error:
+          "La ficha genera un ciclo: un insumo termina dependiendo de este mismo producto.",
+      };
+    }
+
+    const conflict = await prisma.recipe.findFirst({
+      where: { productId, NOT: id ? { id } : undefined },
+    });
+    if (conflict) {
+      return {
+        error: "Ese producto ya tiene una ficha técnica. Edita la existente.",
+      };
+    }
+
+    const requirements: RecipeRequirement[] = [];
+    for (const item of items) {
+      const inputProduct = productById.get(item.productId)!;
+      const normalized = convertQuantity(
+        item.quantity,
+        item.unit ?? inputProduct.unit,
+        inputProduct.unit
+      );
+      const quantity = normalized === null ? item.quantity : normalized;
+      const subRecipe = recipeByProduct.get(item.productId);
+      if (subRecipe?.active) {
+        requirements.push(
+          ...expandProductRequirements(
+            item.productId,
+            quantity,
+            recipeByProduct,
+            unitByProduct,
+            new Set([productId])
+          )
+        );
+      } else {
+        requirements.push({
+          productId: item.productId,
+          warehouseId,
+          quantity,
+        });
+      }
+    }
+    const cost = aggregateRequirements(requirements).reduce((acc, item) => {
+      const input = productById.get(item.productId);
+      return acc + item.quantity * Number(input?.costPrice ?? 0);
+    }, 0);
+
+    await prisma.$transaction(async (tx) => {
+      const recipeData = {
+        name,
+        productId,
+        warehouseId,
+        notes,
+        active,
+      };
+      const recipe = id
+        ? await tx.recipe.update({
+            where: { id },
+            data: recipeData,
+          })
+        : await tx.recipe.create({ data: recipeData });
+
+      await tx.recipeItem.deleteMany({ where: { recipeId: recipe.id } });
+      await tx.recipeItem.createMany({
+        data: items.map((item) => ({
+          recipeId: recipe.id,
+          productId: item.productId,
+          quantity: item.quantity,
+          unit: item.unit,
+        })),
+      });
+
+      await tx.product.update({
+        where: { id: productId },
+        data: {
+          type: "ELABORATED",
+          ...(cost > 0
+            ? { costPrice: Math.round(cost * 100) / 100 }
+            : {}),
+        },
+      });
+    });
+
+    revalidateBusiness();
+    return { ok: true };
+  } catch {
+    return { error: "No se pudo guardar la ficha técnica." };
+  }
+}
+
+export async function createRecipe(formData: FormData) {
+  return saveRecipe(null, formData);
+}
+
+export async function updateRecipe(id: string, formData: FormData) {
+  return saveRecipe(id, formData);
+}
+
+export async function deleteRecipe(id: string) {
+  try {
+    await prisma.recipe.delete({ where: { id } });
+    revalidateBusiness();
+    return { ok: true };
+  } catch {
+    return { error: "No se pudo eliminar la ficha técnica." };
   }
 }
 
@@ -200,6 +469,34 @@ export async function createCategory(formData: FormData) {
   }
 }
 
+export async function updateCategory(id: string, formData: FormData) {
+  const name = str(formData.get("name"));
+  if (!name) return { error: "El nombre es obligatorio" };
+  try {
+    await prisma.category.update({ where: { id }, data: { name } });
+    revalidateBusiness();
+    return { ok: true };
+  } catch {
+    return { error: "No se pudo actualizar la categoría (¿nombre repetido?)" };
+  }
+}
+
+export async function deleteCategory(id: string) {
+  try {
+    const products = await prisma.product.count({ where: { categoryId: id } });
+    if (products > 0) {
+      return {
+        error: `No se puede eliminar: ${products} producto(s) usan esta categoría.`,
+      };
+    }
+    await prisma.category.delete({ where: { id } });
+    revalidateBusiness();
+    return { ok: true };
+  } catch {
+    return { error: "No se pudo eliminar la categoría" };
+  }
+}
+
 type ItemInput = { productId: string; quantity: number; unitPrice: number };
 
 function parseItems(formData: FormData): ItemInput[] {
@@ -209,12 +506,12 @@ function parseItems(formData: FormData): ItemInput[] {
 
   const merged = new Map<string, ItemInput>();
   productIds.forEach((productId, i) => {
-    const quantity = Math.round(quantities[i] ?? 0);
+    const quantity = roundQuantity(quantities[i] ?? 0, 6);
     if (!productId || !Number.isFinite(quantity) || quantity <= 0) return;
     const existing = merged.get(productId);
     const price = Number.isFinite(prices[i]) ? prices[i] : 0;
     if (existing) {
-      existing.quantity += quantity;
+      existing.quantity = roundQuantity(existing.quantity + quantity, 6);
       if (price > 0) existing.unitPrice = price;
     } else {
       merged.set(productId, { productId, quantity, unitPrice: price });
@@ -255,6 +552,15 @@ export async function createMovement(type: MovementType, formData: FormData) {
           : "CASH"
         : "CASH";
 
+  const rawAttachment = str(formData.get("attachment"));
+  const attachment =
+    rawAttachment.startsWith("data:image/") && rawAttachment.length < 4_000_000
+      ? rawAttachment
+      : null;
+  const attachmentName = attachment
+    ? str(formData.get("attachmentName")) || "comprobante"
+    : null;
+
   if (type === "SALE" && status === "OPEN" && !customerId) {
     return {
       error:
@@ -292,6 +598,67 @@ export async function createMovement(type: MovementType, formData: FormData) {
       });
       const byId = new Map(products.map((product) => [product.id, product]));
 
+      const requiredIds = new Set<string>();
+      const [activeRecipes, saleUnitProducts] =
+        type === "SALE"
+          ? await Promise.all([
+              tx.recipe.findMany({
+                where: { active: true },
+                include: { items: true },
+              }),
+              tx.product.findMany({ select: { id: true, unit: true } }),
+            ])
+          : [[], []];
+      const unitByProduct = unitMapOf(saleUnitProducts);
+      const recipeByProduct = recipeMapOf(
+        activeRecipes.map((recipe) => ({
+          id: recipe.id,
+          productId: recipe.productId,
+          warehouseId: recipe.warehouseId,
+          active: recipe.active,
+          productUnit: unitByProduct.get(recipe.productId) ?? null,
+          items: recipe.items.map((item) => ({
+            productId: item.productId,
+            quantity: item.quantity,
+            unit: item.unit,
+          })),
+        }))
+      );
+      const productionPlans = new Map<
+        string,
+        { requirements: RecipeRequirement[]; producible: number }
+      >();
+      if (type === "SALE") {
+        for (const product of products) {
+          const recipe = recipeByProduct.get(product.id);
+          if (!recipe?.active) continue;
+          const requirements = expandProductRequirements(
+            product.id,
+            1,
+            recipeByProduct,
+            unitByProduct
+          );
+          productionPlans.set(product.id, { requirements, producible: 0 });
+          for (const requirement of requirements) {
+            requiredIds.add(requirement.productId);
+          }
+        }
+      }
+      const recipeLevels =
+        requiredIds.size > 0
+          ? await tx.stockLevel.findMany({
+              where: { productId: { in: [...requiredIds] } },
+            })
+          : [];
+      const levelKey = (productId: string, warehouseId: string) =>
+        `${warehouseId}:${productId}`;
+      const levelMap = new Map(
+        recipeLevels.map((level) => [
+          levelKey(level.productId, level.warehouseId),
+          level.quantity,
+        ])
+      );
+
       const detailed = items.map((item) => {
         const product = byId.get(item.productId);
         if (!product) throw new Error("Producto no encontrado");
@@ -300,22 +667,49 @@ export async function createMovement(type: MovementType, formData: FormData) {
             `"${product.name}" está en ${product.currency}. Cambia la moneda del movimiento a ${product.currency}.`
           );
         }
-        const available =
+        const storeStock =
           product.stockLevels.find(
             (level) => level.warehouseId === warehouseId
           )?.quantity ?? 0;
+
+        const plan = productionPlans.get(product.id);
+        let producible = 0;
+        if (plan && plan.requirements.length > 0) {
+          producible = Math.min(
+            ...plan.requirements.map((requirement) => {
+              const available =
+                levelMap.get(
+                  levelKey(requirement.productId, requirement.warehouseId)
+                ) ?? 0;
+              return Math.floor(
+                available / Math.max(0.0001, requirement.quantity) + 1e-9
+              );
+            })
+          );
+          if (!Number.isFinite(producible)) producible = 0;
+          plan.producible = Math.max(0, producible);
+        }
+
+        const available = roundQuantity(
+          storeStock + Math.max(0, producible),
+          6
+        );
         if (
           (type === "SALE" || type === "LOSS") &&
-          available < item.quantity
+          available + 1e-9 < item.quantity
         ) {
+          const recipeHint =
+            type === "SALE" && producible > 0
+              ? ` (${storeStock} en IPV + ${producible} elaborables)`
+              : "";
           throw new Error(
-            `Stock insuficiente de "${product.name}" en ${warehouse.name}. Disponible: ${available}.`
+            `Stock insuficiente de "${product.name}" en ${warehouse.name}${recipeHint}. Disponible: ${available}.`
           );
         }
         const fallback =
           type === "SALE" ? Number(product.salePrice) : Number(product.costPrice);
         const unitPrice = item.unitPrice > 0 ? item.unitPrice : fallback;
-        return { ...item, unitPrice, product };
+        return { ...item, unitPrice, product, storeStock, plan };
       });
 
       const total = detailed.reduce(
@@ -344,6 +738,8 @@ export async function createMovement(type: MovementType, formData: FormData) {
           notes,
           currency,
           paymentMethod,
+          attachment,
+          attachmentName,
           paidAmount:
             Math.round(
               (type === "SALE" ? paidAmount : type === "PURCHASE" ? total : 0) *
@@ -371,6 +767,48 @@ export async function createMovement(type: MovementType, formData: FormData) {
       for (const item of detailed) {
         const delta =
           type === "PURCHASE" ? item.quantity : -item.quantity;
+
+        if (type === "SALE" && item.plan) {
+          const fromStock = Math.min(item.quantity, item.storeStock);
+          const toProduce = item.quantity - fromStock;
+          if (toProduce > 0) {
+            const requirements = aggregateRequirements(
+              expandProductRequirements(
+                item.product.id,
+                toProduce,
+                recipeByProduct,
+                unitByProduct
+              )
+            );
+            for (const requirement of requirements) {
+              await applyStockChange(tx, {
+                productId: requirement.productId,
+                warehouseId: requirement.warehouseId,
+                delta: -requirement.quantity,
+                type: "PRODUCTION",
+                unitCost: 0,
+                referenceType: "MOVEMENT",
+                referenceId: movement.id,
+                notes: `Insumo para ${toProduce} × ${item.product.name}`,
+                employeeId,
+                date,
+              });
+            }
+            await applyStockChange(tx, {
+              productId: item.productId,
+              warehouseId,
+              delta: toProduce,
+              type: "PRODUCTION",
+              unitCost: Number(item.product.costPrice),
+              referenceType: "MOVEMENT",
+              referenceId: movement.id,
+              notes: `Elaboración al momento de ${toProduce} × ${item.product.name}`,
+              employeeId,
+              date,
+            });
+          }
+        }
+
         await applyStockChange(tx, {
           productId: item.productId,
           warehouseId,
@@ -477,11 +915,30 @@ export async function updateSale(id: string, formData: FormData) {
     const productIds = [
       ...new Set([...oldByProduct.keys(), ...newByProduct.keys()]),
     ];
-    const products = await prisma.product.findMany({
-      where: { id: { in: productIds } },
-      include: { stockLevels: true },
-    });
+    const [products, allRecipes, allUnitProducts] = await Promise.all([
+      prisma.product.findMany({
+        where: { id: { in: productIds } },
+        include: { stockLevels: true },
+      }),
+      prisma.recipe.findMany({ include: { items: true } }),
+      prisma.product.findMany({ select: { id: true, unit: true } }),
+    ]);
     const byId = new Map(products.map((product) => [product.id, product]));
+    const unitByProduct = unitMapOf(allUnitProducts);
+    const recipeByProduct = recipeMapOf(
+      allRecipes.map((recipe) => ({
+        id: recipe.id,
+        productId: recipe.productId,
+        warehouseId: recipe.warehouseId,
+        active: recipe.active,
+        productUnit: unitByProduct.get(recipe.productId) ?? null,
+        items: recipe.items.map((item) => ({
+          productId: item.productId,
+          quantity: item.quantity,
+          unit: item.unit,
+        })),
+      }))
+    );
     for (const product of products) {
       if (product.currency !== movement.currency) {
         return {
@@ -508,10 +965,13 @@ export async function updateSale(id: string, formData: FormData) {
       );
       for (const [productId, delta] of deltas) {
         if (delta > 0 && (storeLevels.get(productId) ?? 0) < delta) {
-          const name = byId.get(productId)?.name ?? "producto";
-          return {
-            error: `No hay suficiente IPV de "${name}" para agregar esa cantidad.`,
-          };
+          const product = byId.get(productId);
+          if (!recipeByProduct.get(productId)?.active) {
+            const name = product?.name ?? "producto";
+            return {
+              error: `No hay suficiente IPV de "${name}" para agregar esa cantidad.`,
+            };
+          }
         }
       }
     }
@@ -560,6 +1020,41 @@ export async function updateSale(id: string, formData: FormData) {
         for (const [productId, delta] of deltas) {
           if (delta === 0) continue;
           const product = byId.get(productId)!;
+          const recipe = recipeByProduct.get(productId);
+          if (delta > 0 && recipe?.active) {
+            const requirements = aggregateRequirements(
+              expandProductRequirements(
+                productId,
+                delta,
+                recipeByProduct,
+                unitByProduct
+              )
+            );
+            for (const requirement of requirements) {
+              await applyStockChange(tx, {
+                productId: requirement.productId,
+                warehouseId: requirement.warehouseId,
+                delta: -requirement.quantity,
+                type: "PRODUCTION",
+                unitCost: 0,
+                referenceType: "MOVEMENT",
+                referenceId: movement.id,
+                notes: `Insumo para ${delta} × ${product.name} (edición)`,
+                employeeId,
+              });
+            }
+            await applyStockChange(tx, {
+              productId,
+              warehouseId: storeId,
+              delta,
+              type: "PRODUCTION",
+              unitCost: Number(product.costPrice),
+              referenceType: "MOVEMENT",
+              referenceId: movement.id,
+              notes: `Elaboración al editar venta de ${product.name}`,
+              employeeId,
+            });
+          }
           await applyStockChange(tx, {
             productId,
             warehouseId: storeId,
@@ -937,9 +1432,13 @@ export async function deleteExpense(id: string) {
 
 /* ───────────────────────── Almacenes ───────────────────────── */
 
+function warehouseTypeOf(raw: string) {
+  return raw === "STORE" || raw === "PRODUCTION" ? raw : "WAREHOUSE";
+}
+
 export async function createWarehouse(formData: FormData) {
   const name = str(formData.get("name"));
-  const type = str(formData.get("type")) === "STORE" ? "STORE" : "WAREHOUSE";
+  const type = warehouseTypeOf(str(formData.get("type")));
   if (!name) return { error: "El nombre es obligatorio" };
   try {
     await prisma.warehouse.create({
@@ -959,7 +1458,7 @@ export async function createWarehouse(formData: FormData) {
 
 export async function updateWarehouse(id: string, formData: FormData) {
   const name = str(formData.get("name"));
-  const type = str(formData.get("type")) === "STORE" ? "STORE" : "WAREHOUSE";
+  const type = warehouseTypeOf(str(formData.get("type")));
   if (!name) return { error: "El nombre es obligatorio" };
   try {
     await prisma.warehouse.update({
@@ -983,7 +1482,7 @@ export async function transferStock(formData: FormData) {
   const productId = str(formData.get("productId"));
   const fromWarehouseId = str(formData.get("fromWarehouseId"));
   const toWarehouseId = str(formData.get("toWarehouseId"));
-  const quantity = Math.round(num(formData.get("quantity")));
+  const quantity = roundQuantity(num(formData.get("quantity")), 6);
   const notes = str(formData.get("notes")) || null;
   const employeeId = str(formData.get("employeeId")) || null;
 
@@ -1001,7 +1500,7 @@ export async function transferStock(formData: FormData) {
         productId_warehouseId: { productId, warehouseId: fromWarehouseId },
       },
     });
-    if (!level || level.quantity < quantity) {
+    if (!level || level.quantity + 1e-9 < quantity) {
       return {
         error: `No hay suficiente stock en el almacén de origen (disponible: ${level?.quantity ?? 0}).`,
       };
@@ -1027,11 +1526,135 @@ export async function transferStock(formData: FormData) {
   }
 }
 
+type ProduceInput = {
+  productId: string;
+  productionWarehouseId: string;
+  storeWarehouseId: string;
+  quantity: number;
+  notes?: string | null;
+  employeeId?: string | null;
+  date?: Date;
+};
+
+/**
+ * Elabora N unidades de un producto con ficha técnica activa.
+ * Descuenta los insumos del almacén de producción y deja el producto
+ * terminado listo para vender en el almacén de destino (IPV).
+ */
+export async function produceProduct(input: ProduceInput): Promise<{ ok?: boolean; error?: string; produced?: number; maxProducible?: number }> {
+  const { productId, productionWarehouseId, storeWarehouseId, quantity, notes, employeeId, date } = input;
+  if (!productId || !productionWarehouseId || !storeWarehouseId) {
+    return { error: "Selecciona producto y almacenes." };
+  }
+  if (productionWarehouseId === storeWarehouseId) {
+    return { error: "El almacén de insumos y el destino deben ser diferentes." };
+  }
+  if (quantity <= 0) return { error: "La cantidad debe ser mayor que cero." };
+
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const product = await tx.product.findUnique({ where: { id: productId } });
+      if (!product) return { error: "Producto no encontrado" };
+
+      const [allRecipes, allLevels, allUnitProducts] = await Promise.all([
+        tx.recipe.findMany({ include: { items: true } }),
+        tx.stockLevel.findMany({
+          select: { productId: true, warehouseId: true, quantity: true },
+        }),
+        tx.product.findMany({ select: { id: true, unit: true } }),
+      ]);
+      const unitByProduct = unitMapOf(allUnitProducts);
+      const recipeByProduct = recipeMapOf(
+        allRecipes.map((item) => ({
+          id: item.id,
+          productId: item.productId,
+          warehouseId: item.warehouseId,
+          active: item.active,
+          productUnit: unitByProduct.get(item.productId) ?? null,
+          items: item.items.map((component) => ({
+            productId: component.productId,
+            quantity: component.quantity,
+            unit: component.unit,
+          })),
+        }))
+      );
+      const recipe = recipeByProduct.get(productId);
+      if (!recipe || !recipe.active) {
+        return { error: "El producto no tiene una ficha técnica activa." };
+      }
+
+      const requirements = aggregateRequirements(
+        expandProductRequirements(productId, 1, recipeByProduct, unitByProduct)
+      );
+      if (requirements.length === 0) {
+        return { error: "La ficha técnica no tiene insumos válidos." };
+      }
+      const levelMap = new Map(
+        allLevels.map((level) => [
+          `${level.warehouseId}:${level.productId}`,
+          level.quantity,
+        ])
+      );
+
+      let maxProducible = Infinity;
+      for (const requirement of requirements) {
+        const available =
+          levelMap.get(
+            `${requirement.warehouseId}:${requirement.productId}`
+          ) ?? 0;
+        maxProducible = Math.min(
+          maxProducible,
+          Math.floor(available / Math.max(0.0001, requirement.quantity) + 1e-9)
+        );
+      }
+      if (!Number.isFinite(maxProducible) || maxProducible <= 0) {
+        return {
+          error: "No hay insumos suficientes para elaborar ni una unidad.",
+          maxProducible: 0,
+        };
+      }
+
+      const toProduce = Math.min(quantity, maxProducible);
+      const noteSuffix = notes?.trim() ? ` · ${notes.trim()}` : "";
+
+      for (const requirement of requirements) {
+        await applyStockChange(tx, {
+          productId: requirement.productId,
+          warehouseId: requirement.warehouseId,
+          delta: -(requirement.quantity * toProduce),
+          type: "PRODUCTION",
+          unitCost: 0,
+          referenceType: "PRODUCTION",
+          notes: `Insumo para ${toProduce} × ${product.name}${noteSuffix}`,
+          employeeId,
+          date,
+        });
+      }
+
+      await applyStockChange(tx, {
+        productId,
+        warehouseId: storeWarehouseId,
+        delta: toProduce,
+        type: "PRODUCTION",
+        unitCost: Number(product.costPrice),
+        referenceType: "PRODUCTION",
+        notes: `Producto elaborado listo para vender: ${toProduce} × ${product.name}${noteSuffix}`,
+        employeeId,
+        date,
+      });
+
+      return { ok: true, produced: toProduce, maxProducible };
+    });
+  } catch {
+    return { error: "No se pudo elaborar el producto" };
+  }
+}
+
 export async function adjustWarehouseStock(formData: FormData) {
   const productId = str(formData.get("productId"));
   const warehouseId = str(formData.get("warehouseId"));
   const kind = str(formData.get("kind")) === "EXIT" ? "EXIT" : "ENTRY";
-  const quantity = Math.round(num(formData.get("quantity")));
+  const quantity = roundQuantity(num(formData.get("quantity")), 6);
   const unitCost = Math.max(0, num(formData.get("unitCost")));
   const notes = str(formData.get("notes")) || null;
   const employeeId = str(formData.get("employeeId")) || null;
@@ -1051,7 +1674,7 @@ export async function adjustWarehouseStock(formData: FormData) {
           productId_warehouseId: { productId, warehouseId },
         },
       });
-      if (!level || level.quantity < quantity) {
+      if (!level || level.quantity + 1e-9 < quantity) {
         return {
           error: `Stock insuficiente en el almacén (disponible: ${level?.quantity ?? 0}).`,
         };
@@ -1079,9 +1702,78 @@ export async function adjustWarehouseStock(formData: FormData) {
 
 /* ───────────────────────── Empleados ───────────────────────── */
 
+/* ───────────────────────── Roles del equipo ───────────────────────── */
+
+function roleData(formData: FormData) {
+  const areas = str(formData.get("areas"))
+    .split(/[,\n]/)
+    .map((area) => area.trim())
+    .filter(Boolean);
+  return {
+    name: str(formData.get("name")),
+    salary: Math.max(0, num(formData.get("salary"))),
+    salaryCurrency: currencyOf(str(formData.get("salaryCurrency"))),
+    areas: [...new Set(areas)].join(", "),
+    active: str(formData.get("active")) !== "false",
+    notes: str(formData.get("notes")) || null,
+  };
+}
+
+export async function createEmployeeRole(formData: FormData) {
+  const data = roleData(formData);
+  if (!data.name) return { error: "El nombre del rol o cargo es obligatorio" };
+  try {
+    await prisma.employeeRole.create({ data });
+    revalidateBusiness();
+    return { ok: true };
+  } catch {
+    return { error: "No se pudo crear el rol (¿ya existe uno con ese nombre?)" };
+  }
+}
+
+export async function updateEmployeeRole(id: string, formData: FormData) {
+  const data = roleData(formData);
+  if (!data.name) return { error: "El nombre del rol o cargo es obligatorio" };
+  try {
+    await prisma.employeeRole.update({ where: { id }, data });
+    // Mantiene sincronizados cargo y salario de los empleados que usan el rol.
+    await prisma.employee.updateMany({
+      where: { roleId: id },
+      data: {
+        position: data.name,
+        salary: data.salary,
+        salaryCurrency: data.salaryCurrency,
+      },
+    });
+    revalidateBusiness();
+    return { ok: true };
+  } catch {
+    return { error: "No se pudo actualizar el rol" };
+  }
+}
+
+export async function deleteEmployeeRole(id: string) {
+  try {
+    const linked = await prisma.employee.count({ where: { roleId: id } });
+    if (linked > 0) {
+      return {
+        error: `No se puede eliminar: ${linked} empleado(s) tienen este rol. Puedes desactivarlo.`,
+      };
+    }
+    await prisma.employeeRole.delete({ where: { id } });
+    revalidateBusiness();
+    return { ok: true };
+  } catch {
+    return { error: "No se pudo eliminar el rol" };
+  }
+}
+
+/* ───────────────────────── Empleados ───────────────────────── */
+
 function employeeData(formData: FormData) {
   return {
     name: str(formData.get("name")),
+    roleId: str(formData.get("roleId")) || null,
     position: str(formData.get("position")) || "Vendedor",
     phone: str(formData.get("phone")) || null,
     email: str(formData.get("email")) || null,
@@ -1107,11 +1799,31 @@ function employeeData(formData: FormData) {
   };
 }
 
-export async function createEmployee(formData: FormData) {
+async function resolveEmployeeData(formData: FormData) {
   const data = employeeData(formData);
-  if (!data.name) return { error: "El nombre es obligatorio" };
+  if (!data.roleId) return { data };
+  const role = await prisma.employeeRole.findUnique({
+    where: { id: data.roleId },
+  });
+  if (!role) return { error: "El rol seleccionado ya no existe." };
+  return {
+    data: {
+      ...data,
+      position: role.name,
+      salary: Number(role.salary),
+      salaryCurrency: role.salaryCurrency,
+    },
+  };
+}
+
+export async function createEmployee(formData: FormData) {
+  const resolved = await resolveEmployeeData(formData);
+  if (resolved.error || !resolved.data) {
+    return { error: resolved.error ?? "Datos inválidos" };
+  }
+  if (!resolved.data.name) return { error: "El nombre es obligatorio" };
   try {
-    await prisma.employee.create({ data });
+    await prisma.employee.create({ data: resolved.data });
     revalidateBusiness();
     return { ok: true };
   } catch {
@@ -1120,10 +1832,13 @@ export async function createEmployee(formData: FormData) {
 }
 
 export async function updateEmployee(id: string, formData: FormData) {
-  const data = employeeData(formData);
-  if (!data.name) return { error: "El nombre es obligatorio" };
+  const resolved = await resolveEmployeeData(formData);
+  if (resolved.error || !resolved.data) {
+    return { error: resolved.error ?? "Datos inválidos" };
+  }
+  if (!resolved.data.name) return { error: "El nombre es obligatorio" };
   try {
-    await prisma.employee.update({ where: { id }, data });
+    await prisma.employee.update({ where: { id }, data: resolved.data });
     revalidateBusiness();
     return { ok: true };
   } catch {
@@ -1153,7 +1868,14 @@ export async function deleteEmployee(id: string) {
 }
 
 export async function createWorkShift(formData: FormData) {
-  const employeeId = str(formData.get("employeeId"));
+  const employeeIds = [
+    ...new Set(
+      formData
+        .getAll("employeeId")
+        .map((value) => String(value))
+        .filter(Boolean)
+    ),
+  ];
   const startAt = parseOptionalDate(str(formData.get("startAt")));
   const endAt = parseOptionalDate(str(formData.get("endAt")));
   const status = ["SCHEDULED", "ACTIVE", "COMPLETED", "ABSENT"].includes(
@@ -1162,24 +1884,33 @@ export async function createWorkShift(formData: FormData) {
     ? str(formData.get("status"))
     : "SCHEDULED";
 
-  if (!employeeId) return { error: "Selecciona un empleado." };
+  if (employeeIds.length === 0) {
+    return { error: "Selecciona al menos un empleado." };
+  }
   if (!startAt || !endAt) return { error: "Indica inicio y fin del turno." };
   if (endAt <= startAt) {
     return { error: "El fin del turno debe ser posterior al inicio." };
   }
 
   try {
-    await prisma.workShift.create({
-      data: {
+    const found = await prisma.employee.count({
+      where: { id: { in: employeeIds } },
+    });
+    if (found !== employeeIds.length) {
+      return { error: "Uno de los empleados seleccionados ya no existe." };
+    }
+    const notes = str(formData.get("notes")) || null;
+    await prisma.workShift.createMany({
+      data: employeeIds.map((employeeId) => ({
         employeeId,
         startAt,
         endAt,
         status,
-        notes: str(formData.get("notes")) || null,
-      },
+        notes,
+      })),
     });
     revalidateBusiness();
-    return { ok: true };
+    return { ok: true, created: employeeIds.length };
   } catch {
     return { error: "No se pudo crear el turno" };
   }
@@ -1191,10 +1922,12 @@ export async function updateWorkShift(id: string, formData: FormData) {
   if (!startAt || !endAt || endAt <= startAt) {
     return { error: "El rango del turno no es válido." };
   }
+  const employeeId = str(formData.get("employeeId"));
   try {
     await prisma.workShift.update({
       where: { id },
       data: {
+        ...(employeeId ? { employeeId } : {}),
         startAt,
         endAt,
         status: ["SCHEDULED", "ACTIVE", "COMPLETED", "ABSENT"].includes(
@@ -1275,25 +2008,56 @@ export async function payEmployeeSalary(formData: FormData) {
 /* ───────────────────────── Impuestos ───────────────────────── */
 
 function taxData(formData: FormData) {
+  const rawFrequency = str(formData.get("frequency"));
+  const frequency = ["DAILY", "MONTHLY", "QUARTERLY", "YEARLY", "ONE_TIME"].includes(
+    rawFrequency
+  )
+    ? rawFrequency
+    : "MONTHLY";
+  const rawMethod = str(formData.get("method"));
+  const method = rawMethod === "PERCENT" ? "PERCENT" : "FIXED";
+  const rawBase = str(formData.get("base"));
+  const base = ["SALES", "PROFIT", "PAYROLL", "PRODUCT"].includes(rawBase)
+    ? rawBase
+    : "SALES";
+  const rawDueDay = Math.round(num(formData.get("dueDay")));
+
   return {
     name: str(formData.get("name")),
     amount: Math.max(0, num(formData.get("amount"))),
     currency: currencyOf(str(formData.get("currency"))),
-    frequency: ["MONTHLY", "QUARTERLY", "YEARLY", "ONE_TIME"].includes(
-      str(formData.get("frequency"))
-    )
-      ? str(formData.get("frequency"))
-      : "MONTHLY",
+    frequency,
     dueDate: parseDate(str(formData.get("dueDate"))),
     periodLabel: str(formData.get("periodLabel")) || null,
     notes: str(formData.get("notes")) || null,
+    autoApply: str(formData.get("autoApply")) === "true",
+    method,
+    base,
+    rate: Math.max(0, num(formData.get("rate"))),
+    dueDay:
+      Number.isFinite(rawDueDay) && rawDueDay > 0 ? Math.min(60, rawDueDay) : 10,
+    productId: str(formData.get("productId")) || null,
   };
+}
+
+function validateTax(data: ReturnType<typeof taxData>) {
+  if (!data.name) return "El nombre del impuesto es obligatorio";
+  if (data.method === "FIXED" && data.amount <= 0) {
+    return "Un impuesto de monto fijo debe ser mayor que cero";
+  }
+  if (data.method === "PERCENT" && data.rate <= 0) {
+    return "Define el porcentaje que se aplicará";
+  }
+  if (data.base === "PRODUCT" && !data.productId) {
+    return "Selecciona el producto sobre el que se calcula";
+  }
+  return null;
 }
 
 export async function createTax(formData: FormData) {
   const data = taxData(formData);
-  if (!data.name) return { error: "El nombre del impuesto es obligatorio" };
-  if (data.amount <= 0) return { error: "El monto debe ser mayor que cero" };
+  const error = validateTax(data);
+  if (error) return { error };
   try {
     await prisma.tax.create({ data });
     revalidateBusiness();
@@ -1305,14 +2069,51 @@ export async function createTax(formData: FormData) {
 
 export async function updateTax(id: string, formData: FormData) {
   const data = taxData(formData);
-  if (!data.name) return { error: "El nombre del impuesto es obligatorio" };
-  if (data.amount <= 0) return { error: "El monto debe ser mayor que cero" };
+  const error = validateTax(data);
+  if (error) return { error };
   try {
     await prisma.tax.update({ where: { id }, data });
     revalidateBusiness();
     return { ok: true };
   } catch {
     return { error: "No se pudo actualizar el impuesto" };
+  }
+}
+
+export async function generateTaxAccruals() {
+  try {
+    const result = await accrueCurrentTaxes();
+    revalidateBusiness();
+    return {
+      ok: true,
+      success:
+        result.created > 0
+          ? `Se generaron ${result.created} obligaciones del período.`
+          : "Las obligaciones del período ya estaban generadas.",
+    };
+  } catch {
+    return { error: "No se pudieron generar las obligaciones" };
+  }
+}
+
+export async function generateTaxAccrualForRule(id: string) {
+  try {
+    const rule = await prisma.tax.findUnique({ where: { id } });
+    if (!rule || !rule.autoApply || rule.sourceTaxId) {
+      return { error: "Esta no es una regla automática." };
+    }
+    const period = currentPeriod(rule.frequency);
+    if (!period) return { error: "Esta frecuencia no genera períodos." };
+    const tax = await accrueTaxForPeriod(rule.id, period);
+    revalidateBusiness();
+    return tax
+      ? { ok: true, success: `Obligación de ${period.label} generada.` }
+      : {
+          error:
+            "No hay una base gravable todavía o el período ya fue generado.",
+        };
+  } catch {
+    return { error: "No se pudo generar la obligación" };
   }
 }
 

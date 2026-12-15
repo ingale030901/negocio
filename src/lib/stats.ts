@@ -11,6 +11,7 @@ import {
   type Money,
 } from "@/lib/finance";
 import { ensureInventorySetup } from "@/lib/inventory";
+import { ensureAutoTaxes } from "@/lib/tax";
 import type { Currency } from "@/lib/types";
 
 type MovementRow = {
@@ -82,6 +83,7 @@ export async function getDashboardStats() {
   const expiringLimit = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
   const inventory = await ensureInventorySetup();
+  await ensureAutoTaxes();
 
   const [
     sales,
@@ -136,6 +138,7 @@ export async function getDashboardStats() {
           select: {
             id: true,
             name: true,
+            type: true,
             unit: true,
             costPrice: true,
             currency: true,
@@ -146,8 +149,13 @@ export async function getDashboardStats() {
     }),
   ]);
 
+  const saleableTypes = new Set(["SIMPLE", "ELABORATED"]);
   const lowStock = ipvLevels
-    .filter((level) => level.quantity <= level.product.minStock)
+    .filter(
+      (level) =>
+        saleableTypes.has(level.product.type) &&
+        level.quantity <= level.product.minStock
+    )
     .map((level) => ({
       id: level.product.id,
       name: level.product.name,
@@ -291,7 +299,12 @@ export async function getDashboardStats() {
       level.product.currency,
       level.quantity * toNumber(level.product.costPrice)
     );
-    if (level.quantity <= level.product.minStock) ipvLow += 1;
+    if (
+      saleableTypes.has(level.product.type) &&
+      level.quantity <= level.product.minStock
+    ) {
+      ipvLow += 1;
+    }
   }
 
   const endOfToday = new Date(

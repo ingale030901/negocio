@@ -1,8 +1,10 @@
 import type { Prisma, Warehouse } from "@prisma/client";
 import { prisma } from "@/lib/prisma";
+import { roundQuantity } from "@/lib/units";
 
 export const DEFAULT_MAIN_WAREHOUSE = "Almacén principal";
 export const DEFAULT_STORE_WAREHOUSE = "Piso de venta (IPV)";
+export const DEFAULT_PRODUCTION_WAREHOUSE = "Área de elaboración";
 
 type Tx = Prisma.TransactionClient;
 
@@ -10,6 +12,7 @@ export type InventorySetup = {
   warehouses: Warehouse[];
   main: Warehouse;
   store: Warehouse;
+  production: Warehouse;
 };
 
 /**
@@ -46,37 +49,57 @@ export async function ensureInventorySetup(): Promise<InventorySetup> {
     });
   }
 
-  const products = await prisma.product.findMany({
-    select: {
-      id: true,
-      name: true,
-      quantity: true,
-      costPrice: true,
-      stockLevels: { select: { warehouseId: true, quantity: true } },
-    },
+  let production = await prisma.warehouse.findFirst({
+    where: { type: "PRODUCTION" },
+    orderBy: { createdAt: "asc" },
   });
+  if (!production) {
+    production = await prisma.warehouse.create({
+      data: {
+        name: DEFAULT_PRODUCTION_WAREHOUSE,
+        type: "PRODUCTION",
+        notes: "Insumos y elaboración de productos con ficha técnica.",
+      },
+    });
+  }
+
+  const [products, warehouses] = await Promise.all([
+    prisma.product.findMany({
+      select: {
+        id: true,
+        name: true,
+        quantity: true,
+        costPrice: true,
+        stockLevels: { select: { warehouseId: true, quantity: true } },
+      },
+    }),
+    prisma.warehouse.findMany({
+      where: { active: true },
+      orderBy: [{ type: "asc" }, { name: "asc" }],
+    }),
+  ]);
 
   for (const product of products) {
-    const hasMain = product.stockLevels.some(
-      (level) => level.warehouseId === main!.id
-    );
-    const hasStore = product.stockLevels.some(
-      (level) => level.warehouseId === store!.id
-    );
+    const hasAnyLevel = product.stockLevels.length > 0;
+    for (const warehouse of warehouses) {
+      const hasLevel = product.stockLevels.some(
+        (level) => level.warehouseId === warehouse.id
+      );
+      if (hasLevel) continue;
 
-    if (!hasMain) {
-      const initial = product.stockLevels.length === 0 ? product.quantity : 0;
+      const isMain = warehouse.id === main.id;
+      const initial = isMain && !hasAnyLevel ? product.quantity : 0;
       await prisma.stockLevel.upsert({
         where: {
           productId_warehouseId: {
             productId: product.id,
-            warehouseId: main.id,
+            warehouseId: warehouse.id,
           },
         },
         update: {},
         create: {
           productId: product.id,
-          warehouseId: main.id,
+          warehouseId: warehouse.id,
           quantity: initial,
         },
       });
@@ -86,41 +109,20 @@ export async function ensureInventorySetup(): Promise<InventorySetup> {
             type: "ENTRY",
             productId: product.id,
             quantity: initial,
-            toWarehouseId: main.id,
+            toWarehouseId: warehouse.id,
             unitCost: Number(product.costPrice),
             notes: "Saldo inicial del inventario",
           },
         });
       }
     }
-
-    if (!hasStore) {
-      await prisma.stockLevel.upsert({
-        where: {
-          productId_warehouseId: {
-            productId: product.id,
-            warehouseId: store.id,
-          },
-        },
-        update: {},
-        create: {
-          productId: product.id,
-          warehouseId: store.id,
-          quantity: 0,
-        },
-      });
-    }
   }
-
-  const warehouses = await prisma.warehouse.findMany({
-    where: { active: true },
-    orderBy: [{ type: "asc" }, { name: "asc" }],
-  });
 
   return {
     warehouses,
     main,
     store,
+    production,
   };
 }
 
@@ -133,7 +135,14 @@ export type StockChangeInput = {
   productId: string;
   warehouseId: string;
   delta: number;
-  type: "ENTRY" | "EXIT" | "SALE" | "LOSS" | "RETURN" | "ADJUSTMENT";
+  type:
+    | "ENTRY"
+    | "EXIT"
+    | "SALE"
+    | "LOSS"
+    | "RETURN"
+    | "PRODUCTION"
+    | "ADJUSTMENT";
   unitCost?: number;
   referenceType?: string;
   referenceId?: string;
@@ -147,7 +156,8 @@ export type StockChangeInput = {
  * del producto y deja el registro en el historial de almacén.
  */
 export async function applyStockChange(tx: Tx, input: StockChangeInput) {
-  const { productId, warehouseId, delta } = input;
+  const { productId, warehouseId } = input;
+  const delta = roundQuantity(input.delta, 6);
   if (delta === 0) return;
 
   await tx.stockLevel.upsert({
@@ -171,7 +181,7 @@ export async function applyStockChange(tx: Tx, input: StockChangeInput) {
     data: {
       type: input.type,
       productId,
-      quantity: Math.abs(delta),
+      quantity: roundQuantity(Math.abs(delta), 6),
       fromWarehouseId: delta < 0 ? warehouseId : null,
       toWarehouseId: delta > 0 ? warehouseId : null,
       unitCost: input.unitCost ?? 0,
@@ -194,9 +204,11 @@ export async function applyTransfer(
     unitCost?: number;
     notes?: string | null;
     employeeId?: string | null;
+    date?: Date;
   }
 ) {
-  if (input.quantity <= 0 || input.fromWarehouseId === input.toWarehouseId) {
+  const quantity = roundQuantity(input.quantity, 6);
+  if (quantity <= 0 || input.fromWarehouseId === input.toWarehouseId) {
     return;
   }
 
@@ -207,7 +219,7 @@ export async function applyTransfer(
         warehouseId: input.fromWarehouseId,
       },
     },
-    update: { quantity: { decrement: input.quantity } },
+    update: { quantity: { decrement: quantity } },
     create: {
       productId: input.productId,
       warehouseId: input.fromWarehouseId,
@@ -222,11 +234,11 @@ export async function applyTransfer(
         warehouseId: input.toWarehouseId,
       },
     },
-    update: { quantity: { increment: input.quantity } },
+    update: { quantity: { increment: quantity } },
     create: {
       productId: input.productId,
       warehouseId: input.toWarehouseId,
-      quantity: input.quantity,
+      quantity,
     },
   });
 
@@ -234,12 +246,13 @@ export async function applyTransfer(
     data: {
       type: "TRANSFER",
       productId: input.productId,
-      quantity: input.quantity,
+      quantity,
       fromWarehouseId: input.fromWarehouseId,
       toWarehouseId: input.toWarehouseId,
       unitCost: input.unitCost ?? 0,
       notes: input.notes,
       employeeId: input.employeeId ?? null,
+      date: input.date ?? new Date(),
     },
   });
 }
@@ -260,10 +273,12 @@ export const STOCK_MOVEMENT_LABELS: Record<string, string> = {
   SALE: "Venta",
   LOSS: "Baja",
   RETURN: "Devolución",
+  PRODUCTION: "Elaboración",
   ADJUSTMENT: "Ajuste",
 };
 
 export const WAREHOUSE_TYPE_LABELS: Record<string, string> = {
-  WAREHOUSE: "Almacén",
+  WAREHOUSE: "Almacén general",
   STORE: "Piso de venta (IPV)",
+  PRODUCTION: "Área de elaboración",
 };
