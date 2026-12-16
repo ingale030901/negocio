@@ -22,7 +22,20 @@ export type SessionUser = {
   name: string;
   email: string;
   role: string;
+  accountId: string | null;
+  accountName: string | null;
+  usdToCupRate: number;
 };
+
+export async function getOrCreateDefaultAccount() {
+  const existing = await prisma.account.findFirst({
+    orderBy: { createdAt: "asc" },
+  });
+  if (existing) return existing;
+  return prisma.account.create({
+    data: { name: "Kchiin", slug: "kchiin", usdToCupRate: 320 },
+  });
+}
 
 export function hashPassword(password: string): string {
   const salt = randomBytes(16).toString("hex");
@@ -118,7 +131,15 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
       where: { tokenHash: hashToken(token) },
       include: {
         user: {
-          select: { id: true, name: true, email: true, role: true, active: true },
+          select: {
+            id: true,
+            name: true,
+            email: true,
+            role: true,
+            active: true,
+            accountId: true,
+            account: { select: { name: true, usdToCupRate: true } },
+          },
         },
       },
     });
@@ -135,6 +156,9 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
       name: session.user.name,
       email: session.user.email,
       role: session.user.role,
+      accountId: session.user.accountId,
+      accountName: session.user.account?.name ?? null,
+      usdToCupRate: session.user.account?.usdToCupRate ?? 320,
     };
   } catch {
     return null;
@@ -145,4 +169,23 @@ export async function requireUser(): Promise<SessionUser> {
   const user = await getCurrentUser();
   if (!user) redirect("/login");
   return user;
+}
+
+export async function requireAdmin(): Promise<SessionUser> {
+  const user = await requireUser();
+  if (user.role !== "ADMIN") redirect("/");
+  return user;
+}
+
+export async function currentUsdToCupRate(): Promise<number> {
+  try {
+    const user = await getCurrentUser();
+    if (user?.usdToCupRate && user.usdToCupRate > 0) {
+      return user.usdToCupRate;
+    }
+    const account = await getOrCreateDefaultAccount();
+    return account.usdToCupRate > 0 ? account.usdToCupRate : 320;
+  } catch {
+    return 320;
+  }
 }

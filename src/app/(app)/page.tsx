@@ -42,7 +42,8 @@ import {
 
 function paymentTone(method: string) {
   if (method === "CREDIT") return "warning" as const;
-  if (method === "TRANSFER") return "info" as const;
+  if (method === "TRANSFER" || method === "MIXED" || method === "DUAL")
+    return "info" as const;
   return "success" as const;
 }
 

@@ -25,6 +25,12 @@ import {
   groupByDay,
 } from "@/lib/format";
 import type { CashSummary, Money } from "@/lib/finance";
+import {
+  CASH_DENOMINATIONS,
+  denominationFieldName,
+  greedyDenominationCounts,
+  round2,
+} from "@/lib/payments";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -104,8 +110,7 @@ export function CashClient({
   const [autoCloseMode, setAutoCloseMode] = useState<AutoCloseMode>("NONE");
   const [autoCloseAt, setAutoCloseAt] = useState("");
   const [closing, setClosing] = useState(false);
-  const [countedCUP, setCountedCUP] = useState("");
-  const [countedUSD, setCountedUSD] = useState("");
+  const [denomCounts, setDenomCounts] = useState<Record<string, string>>({});
   const [closeNotes, setCloseNotes] = useState("");
   const [message, setMessage] = useState<{ error?: string; success?: string }>(
     {}
@@ -184,10 +189,19 @@ export function CashClient({
     });
   }
 
+  const denomKey = (currency: "CUP" | "USD", denomination: number) =>
+    `${currency}:${denomination}`;
+
   function openCloseDialog() {
     if (!open) return;
-    setCountedCUP(open.summary.expected.CUP.toFixed(2));
-    setCountedUSD(open.summary.expected.USD.toFixed(2));
+    const initial: Record<string, string> = {};
+    for (const row of [
+      ...greedyDenominationCounts(open.summary.expected.CUP, "CUP"),
+      ...greedyDenominationCounts(open.summary.expected.USD, "USD"),
+    ]) {
+      initial[denomKey(row.currency, row.denomination)] = String(row.quantity);
+    }
+    setDenomCounts(initial);
     setCloseNotes(open.notes ?? "");
     setMessage({});
     setClosing(true);
@@ -197,8 +211,20 @@ export function CashClient({
     event.preventDefault();
     if (!open) return;
     const formData = new FormData();
-    formData.set("countedCUP", countedCUP || "0");
-    formData.set("countedUSD", countedUSD || "0");
+    for (const currency of ["CUP", "USD"] as const) {
+      for (const denomination of CASH_DENOMINATIONS[currency]) {
+        const quantity = Math.max(
+          0,
+          Math.trunc(Number(denomCounts[denomKey(currency, denomination)]) || 0)
+        );
+        formData.set(
+          denominationFieldName(currency, denomination),
+          String(quantity)
+        );
+      }
+    }
+    formData.set("countedCUP", countedPreview.CUP.toFixed(2));
+    formData.set("countedUSD", countedPreview.USD.toFixed(2));
     formData.set("notes", closeNotes);
     startTransition(async () => {
       const result = await closeCashSession(open.id, formData);
@@ -215,12 +241,38 @@ export function CashClient({
 
   const expected = open?.summary.expected ?? emptyMoney;
   const countedPreview: Money = {
-    CUP: parseFloat(countedCUP) || 0,
-    USD: parseFloat(countedUSD) || 0,
+    CUP: round2(
+      CASH_DENOMINATIONS.CUP.reduce(
+        (acc, denomination) =>
+          acc +
+          denomination *
+            Math.max(
+              0,
+              Math.trunc(
+                Number(denomCounts[denomKey("CUP", denomination)]) || 0
+              )
+            ),
+        0
+      )
+    ),
+    USD: round2(
+      CASH_DENOMINATIONS.USD.reduce(
+        (acc, denomination) =>
+          acc +
+          denomination *
+            Math.max(
+              0,
+              Math.trunc(
+                Number(denomCounts[denomKey("USD", denomination)]) || 0
+              )
+            ),
+        0
+      )
+    ),
   };
   const differencePreview: Money = {
-    CUP: Math.round((countedPreview.CUP - expected.CUP) * 100) / 100,
-    USD: Math.round((countedPreview.USD - expected.USD) * 100) / 100,
+    CUP: round2(countedPreview.CUP - expected.CUP),
+    USD: round2(countedPreview.USD - expected.USD),
   };
 
   const summary = open?.summary;
@@ -272,10 +324,8 @@ export function CashClient({
       Math.abs(difference.CUP) < 0.01 &&
       Math.abs(difference.USD) < 0.01;
     return (
-      <div
-        key={session.id}
-        className="flex flex-wrap items-center gap-3 rounded-2xl px-3 py-3 transition-colors hover:bg-muted/25"
-      >
+      <div key={session.id} className="rounded-2xl transition-colors hover:bg-muted/25">
+      <div className="flex flex-wrap items-center gap-3 px-3 py-3">
         <span
           className={cn(
             "flex size-9 shrink-0 items-center justify-center rounded-xl",
@@ -350,6 +400,25 @@ export function CashClient({
             </div>
           )}
         </div>
+      </div>
+      {session.closedAt && session.summary.denominations.length > 0 && (
+        <details className="px-3 pb-3 pl-12 text-[0.62rem] text-muted-foreground">
+          <summary className="cursor-pointer font-medium select-none">
+            Conteo de billetes y monedas ({session.summary.denominations.length})
+          </summary>
+          <div className="mt-1.5 flex flex-wrap gap-1.5">
+            {session.summary.denominations.map((row) => (
+              <span
+                key={`${row.currency}:${row.denomination}`}
+                className="rounded-lg bg-muted/50 px-2 py-1 tabular-nums"
+              >
+                {formatMoney(row.denomination, row.currency)} × {row.quantity} ={" "}
+                {formatMoney(row.subtotal, row.currency)}
+              </span>
+            ))}
+          </div>
+        </details>
+      )}
       </div>
     );
   };
@@ -760,14 +829,15 @@ export function CashClient({
       </div>
 
       <Dialog open={closing} onOpenChange={setClosing}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <LockKeyhole className="size-4 text-primary" />
               Cerrar caja
             </DialogTitle>
             <DialogDescription>
-              Cuenta el efectivo real y compara con lo esperado por el sistema.
+              Registra cuántos billetes y monedas contaste de cada denominación para
+              comparar con lo esperado por el sistema.
             </DialogDescription>
           </DialogHeader>
           {open && (
@@ -790,35 +860,78 @@ export function CashClient({
                   </p>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor="counted-cup" className="text-xs">
-                    Contado CUP
-                  </Label>
-                  <Input
-                    id="counted-cup"
-                    type="number"
-                    inputMode="decimal"
-                    step="0.01"
-                    min="0"
-                    value={countedCUP}
-                    onChange={(event) => setCountedCUP(event.target.value)}
-                  />
+              <div className="rounded-2xl bg-muted/35 px-3 py-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-muted-foreground">Contado CUP</span>
+                  <span className="font-bold tabular-nums">
+                    {formatMoney(countedPreview.CUP, "CUP")}
+                  </span>
                 </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor="counted-usd" className="text-xs">
-                    Contado USD
-                  </Label>
-                  <Input
-                    id="counted-usd"
-                    type="number"
-                    inputMode="decimal"
-                    step="0.01"
-                    min="0"
-                    value={countedUSD}
-                    onChange={(event) => setCountedUSD(event.target.value)}
-                  />
+                <div className="mt-1 flex items-center justify-between text-xs">
+                  <span className="text-muted-foreground">Contado USD</span>
+                  <span className="font-bold tabular-nums">
+                    {formatMoney(countedPreview.USD, "USD")}
+                  </span>
                 </div>
+              </div>
+              <div className="max-h-[46vh] space-y-3 overflow-y-auto pr-1">
+                {(["CUP", "USD"] as const).map((currency) => (
+                  <div key={currency} className="rounded-2xl bg-muted/25 p-2.5">
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <p className="text-[0.65rem] font-semibold tracking-wide text-muted-foreground uppercase">
+                        Billetes y monedas {currency}
+                      </p>
+                      <p className="text-[0.68rem] font-bold tabular-nums">
+                        {formatMoney(countedPreview[currency], currency)}
+                      </p>
+                    </div>
+                    <div className="space-y-1">
+                      {CASH_DENOMINATIONS[currency].map((denomination) => {
+                        const quantity = Math.max(
+                          0,
+                          Math.trunc(
+                            Number(
+                              denomCounts[denomKey(currency, denomination)]
+                            ) || 0
+                          )
+                        );
+                        return (
+                          <div
+                            key={denomination}
+                            className="flex items-center gap-2"
+                          >
+                            <span className="w-20 shrink-0 text-[0.68rem] font-medium tabular-nums">
+                              {formatMoney(denomination, currency)}
+                            </span>
+                            <Input
+                              type="number"
+                              inputMode="numeric"
+                              min="0"
+                              step="1"
+                              value={
+                                denomCounts[denomKey(currency, denomination)] ??
+                                ""
+                              }
+                              onChange={(event) =>
+                                setDenomCounts((previous) => ({
+                                  ...previous,
+                                  [denomKey(currency, denomination)]:
+                                    event.target.value,
+                                }))
+                              }
+                              placeholder="0"
+                              aria-label={`Cantidad de ${formatMoney(denomination, currency)}`}
+                              className="h-7 flex-1 px-2 text-xs tabular-nums"
+                            />
+                            <span className="w-20 shrink-0 text-right text-[0.65rem] text-muted-foreground tabular-nums">
+                              {formatMoney(denomination * quantity, currency)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
               <div className="rounded-2xl bg-muted/35 px-3 py-2.5">
                 <div className="flex items-center justify-between text-xs">

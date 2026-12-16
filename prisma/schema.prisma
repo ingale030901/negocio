@@ -7,6 +7,21 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model Account {
+  id           String         @id @default(cuid())
+  name         String
+  slug         String         @unique
+  usdToCupRate Float          @default(320)
+  phone        String?
+  address      String?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+  users        User[]
+  dailySummary DailySummary[]
+
+  @@index([slug])
+}
+
 model User {
   id           String    @id @default(cuid())
   name         String
@@ -15,11 +30,14 @@ model User {
   role         String    @default("ADMIN") // ADMIN | CASHIER
   active       Boolean   @default(true)
   lastLoginAt  DateTime?
+  accountId    String?
+  account      Account?  @relation(fields: [accountId], references: [id], onDelete: SetNull)
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   sessions     Session[]
 
   @@index([email])
+  @@index([accountId])
 }
 
 model Session {
@@ -267,6 +285,7 @@ model Movement {
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @default(now()) @updatedAt
   items          MovementItem[]
+  payments       MovementPayment[]
 
   @@index([type, date])
   @@index([status])
@@ -274,6 +293,26 @@ model Movement {
   @@index([supplierId])
   @@index([employeeId])
   @@index([createdAt])
+}
+
+model MovementPayment {
+  id              String   @id @default(cuid())
+  movementId      String
+  movement        Movement @relation(fields: [movementId], references: [id], onDelete: Cascade)
+  method          String // CASH | TRANSFER | CREDIT | MIXED | DUAL
+  currency        String   @default("CUP")
+  amount          Float    @default(0) // importe total aplicado en la moneda de la venta
+  cashAmount      Float?   // parte en efectivo (MIXED)
+  transferAmount  Float?   // parte por transferencia (MIXED)
+  cashPercent     Float?
+  transferPercent Float?
+  usdAmount       Float?   // billetes USD recibidos (DUAL)
+  cupAmount       Float?   // resto cobrado en CUP (DUAL)
+  exchangeRate    Float?   // tasa de toque usada (DUAL)
+  createdAt       DateTime @default(now())
+
+  @@index([movementId])
+  @@index([method])
 }
 
 model MovementItem {
@@ -338,12 +377,69 @@ model CashSession {
   workShift   WorkShift?        @relation(fields: [workShiftId], references: [id], onDelete: SetNull)
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
-  movements   Movement[]
-  expenses    Expense[]
-  payments    CustomerPayment[]
+  movements    Movement[]
+  expenses     Expense[]
+  payments     CustomerPayment[]
+  denominations CashDenominationCount[]
 
   @@index([openedAt])
   @@index([autoCloseAt])
+}
+
+model CashDenominationCount {
+  id            String      @id @default(cuid())
+  cashSessionId String
+  cashSession   CashSession @relation(fields: [cashSessionId], references: [id], onDelete: Cascade)
+  currency      String      @default("CUP")
+  denomination  Float
+  quantity      Int         @default(0)
+  createdAt     DateTime    @default(now())
+
+  @@unique([cashSessionId, currency, denomination])
+  @@index([cashSessionId])
+}
+
+model DailySummary {
+  id                String             @id @default(cuid())
+  date              String // YYYY-MM-DD (hora Cuba)
+  accountId         String?
+  account           Account?           @relation(fields: [accountId], references: [id], onDelete: SetNull)
+  sessionsClosed    Int                @default(0)
+  salesCount        Int                @default(0)
+  purchasesCount    Int                @default(0)
+  expensesCount     Int                @default(0)
+  paymentsCount     Int                @default(0)
+  salesTotalCUP     Float              @default(0)
+  salesTotalUSD     Float              @default(0)
+  purchasesTotalCUP Float              @default(0)
+  purchasesTotalUSD Float              @default(0)
+  expensesTotalCUP  Float              @default(0)
+  expensesTotalUSD  Float              @default(0)
+  collectionsCUP    Float              @default(0)
+  collectionsUSD    Float              @default(0)
+  countedCUP        Float              @default(0)
+  countedUSD        Float              @default(0)
+  differenceCUP     Float              @default(0)
+  differenceUSD     Float              @default(0)
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  lines             DailySummaryLine[]
+
+  @@unique([accountId, date])
+  @@index([date])
+}
+
+model DailySummaryLine {
+  id             String       @id @default(cuid())
+  dailySummaryId String
+  dailySummary   DailySummary @relation(fields: [dailySummaryId], references: [id], onDelete: Cascade)
+  kind           String // SALE | COLLECTION | PURCHASE | EXPENSE
+  method         String // CASH | TRANSFER | CREDIT | MIXED | DUAL
+  currency       String
+  amount         Float        @default(0)
+
+  @@index([dailySummaryId])
+  @@index([kind, method])
 }
 
 model Recipe {

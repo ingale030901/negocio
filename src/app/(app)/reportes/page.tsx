@@ -28,6 +28,7 @@ import {
   type InsightTone,
 } from "@/lib/analytics";
 import { getReports, type PeriodBucket } from "@/lib/reports";
+import { getRecentDailySummaries } from "@/lib/daily-summary";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
@@ -52,6 +53,11 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { formatDate, formatMoney } from "@/lib/format";
+import {
+  PAYMENT_METHODS,
+  PAYMENT_METHOD_LABELS,
+  type PaymentMethod,
+} from "@/lib/types";
 import { cn } from "@/lib/utils";
 
 const CURRENCIES = ["CUP", "USD"] as const;
@@ -308,10 +314,12 @@ async function ReportsContent({
     typeof params.periodo === "string" ? params.periodo : undefined;
   let reports;
   let analytics;
+  let dailySummaries;
   try {
-    [reports, analytics] = await Promise.all([
+    [reports, analytics, dailySummaries] = await Promise.all([
       getReports(),
       getAnalytics(periodo),
+      getRecentDailySummaries(7),
     ]);
   } catch {
     return (
@@ -366,11 +374,14 @@ async function ReportsContent({
   );
   const bestWeekday = [...weekday].sort((a, b) => b.CUP - a.CUP)[0];
   const maxWeekday = Math.max(...weekday.map((day) => day.CUP), 1);
-  const paymentLabels = {
-    CASH: "Efectivo",
-    TRANSFER: "Transferencia",
-    CREDIT: "Fiado",
-  } as const;
+  const paymentLabels: Record<PaymentMethod, string> = PAYMENT_METHOD_LABELS;
+  const paymentColors: Record<PaymentMethod, string> = {
+    CASH: "bg-emerald-500",
+    TRANSFER: "bg-sky-500",
+    CREDIT: "bg-amber-500",
+    MIXED: "bg-violet-500",
+    DUAL: "bg-rose-500",
+  };
 
   return (
     <div className="space-y-5">
@@ -1252,7 +1263,10 @@ async function ReportsContent({
           <CardContent className="space-y-3">
             {CURRENCIES.map((currency) => {
               const methods = paymentMix[currency];
-              const total = methods.CASH + methods.TRANSFER + methods.CREDIT;
+              const total = PAYMENT_METHODS.reduce(
+                (acc, method) => acc + methods[method],
+                0
+              );
               return (
                 <div key={currency}>
                   <div className="mb-1.5 flex items-center justify-between text-[0.7rem]">
@@ -1262,40 +1276,38 @@ async function ReportsContent({
                     </span>
                   </div>
                   <div className="flex h-2 overflow-hidden rounded-full bg-muted">
-                    {(["CASH", "TRANSFER", "CREDIT"] as const).map((method) => {
+                    {PAYMENT_METHODS.map((method) => {
                       const value = methods[method];
                       const percentage = total > 0 ? (value / total) * 100 : 0;
+                      if (value <= 0) return null;
                       return (
                         <div
                           key={method}
-                          className={cn(
-                            "h-full",
-                            method === "CASH"
-                              ? "bg-emerald-500"
-                              : method === "TRANSFER"
-                                ? "bg-sky-500"
-                                : "bg-amber-500"
-                          )}
+                          className={cn("h-full", paymentColors[method])}
                           style={{ width: `${percentage}%` }}
                         />
                       );
                     })}
                   </div>
-                  <div className="mt-1.5 grid grid-cols-3 gap-1 text-[0.6rem]">
-                    {(["CASH", "TRANSFER", "CREDIT"] as const).map((method) => (
-                      <div key={method} className="flex items-center gap-1">
-                        <span
-                          className={cn(
-                            "size-1.5 rounded-full",
-                            method === "CASH"
-                              ? "bg-emerald-500"
-                              : method === "TRANSFER"
-                                ? "bg-sky-500"
-                                : "bg-amber-500"
-                          )}
-                        />
-                        <span className="text-muted-foreground">
+                  <div className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 text-[0.6rem]">
+                    {PAYMENT_METHODS.map((method) => (
+                      <div
+                        key={method}
+                        className="flex items-center justify-between gap-1"
+                      >
+                        <span className="flex items-center gap-1 text-muted-foreground">
+                          <span
+                            className={cn(
+                              "size-1.5 shrink-0 rounded-full",
+                              paymentColors[method]
+                            )}
+                          />
                           {paymentLabels[method]}
+                        </span>
+                        <span className="text-muted-foreground tabular-nums">
+                          {methods[method] > 0
+                            ? formatMoney(methods[method], currency)
+                            : "—"}
                         </span>
                       </div>
                     ))}
@@ -1305,8 +1317,8 @@ async function ReportsContent({
             })}
             <p className="rounded-xl bg-muted/30 px-2.5 py-2 text-[0.6rem] text-muted-foreground">
               <CreditCard className="mr-1 inline size-3" />
-              El fiado es venta, pero revisa que se cobre: afecta tu caja, no tu
-              ganancia.
+              Mixto reparte el cobro entre transferencia y efectivo; doble moneda
+              combina USD a la tasa de toque con el resto en CUP.
             </p>
           </CardContent>
         </Card>
@@ -1462,6 +1474,113 @@ async function ReportsContent({
         </CardHeader>
         <CardContent className="px-0 pb-0">
           <PeriodTable buckets={months} labelHeader="Mes" recentFirst />
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Resumen diario y cierres</CardTitle>
+          <CardDescription>
+            Totales consolidados por día con pagos mixtos, doble moneda y
+            conteo de billetes de los cierres.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          {dailySummaries.length === 0 ? (
+            <p className="rounded-2xl bg-muted/35 px-4 py-6 text-center text-xs text-muted-foreground">
+              Se generará automáticamente al registrar ventas, gastos o cerrar
+              la caja.
+            </p>
+          ) : (
+            <div className="grid gap-2 md:grid-cols-2">
+              {dailySummaries.map((summary) => {
+                const balanced =
+                  Math.abs(summary.differenceCUP) < 0.01 &&
+                  Math.abs(summary.differenceUSD) < 0.01;
+                const saleLines = summary.lines.filter(
+                  (line) => line.kind === "SALE"
+                );
+                return (
+                  <div
+                    key={summary.date}
+                    className="rounded-2xl bg-muted/30 p-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-semibold">
+                        {formatDate(`${summary.date}T12:00:00.000Z`)}
+                      </span>
+                      <span
+                        className={cn(
+                          "rounded-lg px-1.5 py-0.5 text-[0.58rem] font-bold uppercase",
+                          balanced
+                            ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                            : "bg-amber-500/12 text-amber-700 dark:text-amber-300"
+                        )}
+                      >
+                        {summary.sessionsClosed > 0
+                          ? balanced
+                            ? "Caja cuadrada"
+                            : "Con diferencia"
+                          : "Sin cierre"}
+                      </span>
+                    </div>
+                    <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[0.68rem]">
+                      <span>
+                        Ventas:{" "}
+                        <b className="tabular-nums">
+                          {formatMoney(summary.salesTotalCUP, "CUP")}
+                        </b>
+                      </span>
+                      <span>
+                        Ventas USD:{" "}
+                        <b className="tabular-nums">
+                          {formatMoney(summary.salesTotalUSD, "USD")}
+                        </b>
+                      </span>
+                      <span>
+                        Cobros:{" "}
+                        <b className="tabular-nums">
+                          {formatMoney(summary.collectionsCUP, "CUP")}
+                        </b>
+                      </span>
+                      <span>
+                        Gastos:{" "}
+                        <b className="tabular-nums">
+                          {formatMoney(summary.expensesTotalCUP, "CUP")}
+                        </b>
+                      </span>
+                    </div>
+                    {saleLines.length > 0 && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {saleLines.map((line) => (
+                          <span
+                            key={`${line.method}-${line.currency}`}
+                            className="rounded-lg bg-card px-1.5 py-0.5 text-[0.6rem] text-muted-foreground shadow-[var(--shadow-soft-sm)]"
+                          >
+                            {paymentLabels[line.method as PaymentMethod] ??
+                              line.method}
+                            :{" "}
+                            {formatMoney(
+                              line.amount,
+                              line.currency === "USD" ? "USD" : "CUP"
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {summary.sessionsClosed > 0 && (
+                      <p className="mt-2 text-[0.62rem] text-muted-foreground">
+                        Contado: {formatMoney(summary.countedCUP, "CUP")} ·{" "}
+                        {formatMoney(summary.countedUSD, "USD")} · Diferencia:{" "}
+                        {formatMoney(summary.differenceCUP, "CUP")} /{" "}
+                        {formatMoney(summary.differenceUSD, "USD")}
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </CardContent>
       </Card>
 

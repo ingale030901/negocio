@@ -7,6 +7,7 @@ import {
   LayoutDashboard,
   ReceiptText,
   ScanBarcode,
+  ShieldCheck,
   ShoppingCart,
   TriangleAlert,
   Truck,
@@ -23,6 +24,7 @@ export type NavItem = {
   icon: LucideIcon;
   description: string;
   badge?: string;
+  adminOnly?: boolean;
 };
 
 export type NavGroup = {
@@ -144,6 +146,18 @@ export const NAV_GROUPS: NavGroup[] = [
         label: "Reportes",
         icon: ChartColumn,
         description: "Resultados por semana y mes",
+      },
+    ],
+  },
+  {
+    label: "Administración",
+    items: [
+      {
+        href: "/admin",
+        label: "Panel de administración",
+        icon: ShieldCheck,
+        description: "Usuarios, roles, tasa de cambio y actividad",
+        adminOnly: true,
       },
     ],
   },

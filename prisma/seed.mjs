@@ -86,6 +86,10 @@ function quarterPeriod(monthsAgo = 3) {
 async function wipeDatabase() {
   console.log("Limpiando datos anteriores...");
   await prisma.session.deleteMany();
+  await prisma.dailySummaryLine.deleteMany();
+  await prisma.dailySummary.deleteMany();
+  await prisma.cashDenominationCount.deleteMany();
+  await prisma.movementPayment.deleteMany();
   await prisma.movementItem.deleteMany();
   await prisma.stockMovement.deleteMany();
   await prisma.tax.deleteMany();
@@ -105,17 +109,28 @@ async function wipeDatabase() {
   await prisma.customer.deleteMany();
   await prisma.supplier.deleteMany();
   await prisma.user.deleteMany();
+  await prisma.account.deleteMany();
 }
 
-async function ensureUser({ name, email, password, role }) {
+async function ensureUser({ name, email, password, role, accountId }) {
   const existing = await prisma.user.findUnique({ where: { email } });
-  if (existing) return existing;
+  if (existing) {
+    if (accountId && !existing.accountId) {
+      return prisma.user.update({
+        where: { id: existing.id },
+        data: { accountId },
+      });
+    }
+    return existing;
+  }
   return prisma.user.create({
     data: {
       name,
       email,
       passwordHash: hashPassword(password),
       role,
+      active: true,
+      accountId,
       lastLoginAt: daysAgo(1, 8),
     },
   });
@@ -136,17 +151,29 @@ async function main() {
 
   console.log("Sembrando datos de demostración...");
 
+  const account = await prisma.account.create({
+    data: {
+      name: "Kchiin",
+      slug: "kchiin",
+      usdToCupRate: 320,
+      phone: "+53 5555 0100",
+      address: "Calle 23 #456, Vedado, La Habana",
+    },
+  });
+
   await ensureUser({
     name: "Alejandro García",
     email: "admin@negocio.cu",
     password: "Negocio2026!",
     role: "ADMIN",
+    accountId: account.id,
   });
   await ensureUser({
     name: "María López",
     email: "caja@negocio.cu",
     password: "Caja2026!",
     role: "CASHIER",
+    accountId: account.id,
   });
 
   /* ------------------------------- Categorías ------------------------------ */
@@ -1620,6 +1647,9 @@ async function main() {
     hour = 11,
     currency,
     method = "CASH",
+    mixedCashPercent,
+    mixedTransferPercent,
+    dualUsd,
     status = "COMPLETED",
     customer,
     employee = employees.yordan,
@@ -1645,6 +1675,7 @@ async function main() {
     }
     if (status === "CANCELLED") paid = 0;
     const session = sessionFor(days);
+    const effectiveMethod = status === "OPEN" ? "CREDIT" : method;
 
     const movement = await prisma.movement.create({
       data: {
@@ -1658,7 +1689,7 @@ async function main() {
             : new Date(date.getTime() + dueDays * DAY),
         notes,
         currency,
-        paymentMethod: status === "OPEN" ? "CREDIT" : method,
+        paymentMethod: effectiveMethod,
         paidAmount: round2(paid),
         customerId: customer ? customers[customer].id : null,
         employeeId: employee.id,
@@ -1674,6 +1705,32 @@ async function main() {
         },
       },
     });
+
+    if (status !== "CANCELLED") {
+      const payment = {
+        movementId: movement.id,
+        method: effectiveMethod,
+        currency,
+        amount: round2(total),
+      };
+      if (effectiveMethod === "MIXED") {
+        const cashPercent = mixedCashPercent ?? 50;
+        const transferPercent = mixedTransferPercent ?? 100 - cashPercent;
+        const cashAmount = round2((total * cashPercent) / 100);
+        payment.cashAmount = cashAmount;
+        payment.transferAmount = round2(total - cashAmount);
+        payment.cashPercent = cashPercent;
+        payment.transferPercent = transferPercent;
+      } else if (effectiveMethod === "DUAL") {
+        const usdAmount = round2(dualUsd ?? 0);
+        payment.usdAmount = usdAmount;
+        payment.exchangeRate = Number(account.usdToCupRate);
+        payment.cupAmount = round2(
+          Math.max(0, total - usdAmount * Number(account.usdToCupRate))
+        );
+      }
+      await prisma.movementPayment.create({ data: payment });
+    }
 
     if (status !== "CANCELLED") {
       for (const item of items) {
@@ -1854,6 +1911,10 @@ async function main() {
     days: 14,
     hour: 17,
     currency: "CUP",
+    method: "MIXED",
+    mixedCashPercent: 35,
+    mixedTransferPercent: 65,
+    notes: "Pedido mixto: 35% efectivo y 65% transferencia",
     employee: employees.maria,
     lines: [
       ["pizza", 3, 900],
@@ -1866,6 +1927,9 @@ async function main() {
     days: 7,
     hour: 10,
     currency: "CUP",
+    method: "DUAL",
+    dualUsd: 3,
+    notes: "Pago en doble moneda: 3 USD al toque y resto en CUP",
     employee: employees.yordan,
     lines: [
       ["arroz", 4, 150],
@@ -2498,6 +2562,25 @@ async function main() {
     [sessions.s7.id, { CUP: 10, USD: 0 }],
   ]);
 
+  const DENOMINATIONS = {
+    CUP: [1000, 500, 200, 100, 50, 20, 10, 5, 1],
+    USD: [100, 50, 20, 10, 5, 2, 1],
+  };
+
+  function greedyCounts(amount, currency) {
+    let remaining = Math.max(0, round2(amount));
+    const rows = [];
+    for (const denomination of DENOMINATIONS[currency]) {
+      if (remaining <= 0) break;
+      const quantity = Math.floor((remaining + 1e-6) / denomination);
+      if (quantity > 0) {
+        rows.push({ currency, denomination, quantity });
+        remaining = round2(remaining - quantity * denomination);
+      }
+    }
+    return rows;
+  }
+
   for (const session of Object.values(sessions)) {
     if (!session.closedAt) continue;
     const [sessionMovements, sessionExpenses, sessionPayments] =
@@ -2507,7 +2590,7 @@ async function main() {
             cashSessionId: session.id,
             type: { in: ["SALE", "PURCHASE"] },
           },
-          include: { items: true },
+          include: { items: true, payments: true },
         }),
         prisma.expense.findMany({ where: { cashSessionId: session.id } }),
         prisma.customerPayment.findMany({
@@ -2515,7 +2598,13 @@ async function main() {
         }),
       ]);
 
-    const expected = { CUP: Number(session.openingCUP), USD: Number(session.openingUSD) };
+    const expected = {
+      CUP: Number(session.openingCUP),
+      USD: Number(session.openingUSD),
+    };
+    const addToExpected = (currency, amount) => {
+      if (currency === "CUP" || currency === "USD") expected[currency] += amount;
+    };
     for (const movement of sessionMovements) {
       const total = round2(
         movement.items.reduce(
@@ -2523,44 +2612,78 @@ async function main() {
           0
         )
       );
-      if (movement.currency !== "CUP" && movement.currency !== "USD") continue;
       if (movement.type === "SALE") {
         if (movement.status === "CANCELLED") continue;
-        if (movement.paymentMethod === "TRANSFER") continue;
-        if (movement.paymentMethod === "CREDIT") {
-          expected[movement.currency] += Number(movement.paidAmount);
+        const rows = movement.payments ?? [];
+        if (rows.length > 0) {
+          for (const row of rows) {
+            if (row.method === "CASH") {
+              addToExpected(row.currency, Number(row.amount));
+            } else if (row.method === "CREDIT") {
+              addToExpected(movement.currency, Number(movement.paidAmount));
+            } else if (row.method === "MIXED") {
+              addToExpected(row.currency, Number(row.cashAmount ?? 0));
+            } else if (row.method === "DUAL") {
+              addToExpected("CUP", Number(row.cupAmount ?? 0));
+              addToExpected("USD", Number(row.usdAmount ?? 0));
+            }
+          }
         } else {
-          expected[movement.currency] +=
-            Number(movement.paidAmount) || total;
+          if (movement.currency !== "CUP" && movement.currency !== "USD") {
+            continue;
+          }
+          if (movement.paymentMethod === "TRANSFER") continue;
+          if (movement.paymentMethod === "CREDIT") {
+            expected[movement.currency] += Number(movement.paidAmount);
+          } else {
+            expected[movement.currency] +=
+              Number(movement.paidAmount) || total;
+          }
         }
       } else if (
         movement.type === "PURCHASE" &&
         movement.paymentMethod === "CASH"
       ) {
-        expected[movement.currency] -= total;
+        addToExpected(movement.currency, -total);
       }
     }
     for (const expense of sessionExpenses) {
       if (expense.method !== "CASH") continue;
-      if (expense.currency !== "CUP" && expense.currency !== "USD") continue;
-      expected[expense.currency] -= Number(expense.amount);
+      addToExpected(expense.currency, -Number(expense.amount));
     }
     for (const payment of sessionPayments) {
       if (payment.method !== "CASH") continue;
-      if (payment.currency !== "CUP" && payment.currency !== "USD") continue;
-      expected[payment.currency] += Number(payment.amount);
+      addToExpected(payment.currency, Number(payment.amount));
     }
 
     const adjustment = closingAdjustments.get(session.id) ?? {
       CUP: 0,
       USD: 0,
     };
+    const denominationRows = [
+      ...greedyCounts(round2(expected.CUP + adjustment.CUP), "CUP"),
+      ...greedyCounts(round2(expected.USD + adjustment.USD), "USD"),
+    ];
+    const countedCUP = round2(
+      denominationRows
+        .filter((row) => row.currency === "CUP")
+        .reduce((acc, row) => acc + row.denomination * row.quantity, 0)
+    );
+    const countedUSD = round2(
+      denominationRows
+        .filter((row) => row.currency === "USD")
+        .reduce((acc, row) => acc + row.denomination * row.quantity, 0)
+    );
+
     await prisma.cashSession.update({
       where: { id: session.id },
-      data: {
-        countedCUP: round2(expected.CUP + adjustment.CUP),
-        countedUSD: round2(expected.USD + adjustment.USD),
-      },
+      data: { countedCUP, countedUSD },
+    });
+    await prisma.cashDenominationCount.createMany({
+      data: denominationRows.map((row) => ({
+        cashSessionId: session.id,
+        ...row,
+      })),
     });
   }
 
@@ -2593,6 +2716,211 @@ async function main() {
     await prisma.stockMovement.createMany({ data: stockEvents });
   }
 
+  /* ------------------------- Resúmenes diarios (3FN) ----------------------- */
+
+  function toDayKey(date) {
+    return new Date(date.getTime() - BUSINESS_UTC_OFFSET_HOURS * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+  }
+
+  const totalOfMovement = (movement) =>
+    round2(
+      movement.items.reduce(
+        (acc, item) => acc + item.quantity * Number(item.unitPrice),
+        0
+      )
+    );
+
+  const [allSales, allPurchases, allExpenses, allCollections, closedSessions] =
+    await Promise.all([
+      prisma.movement.findMany({
+        where: { type: "SALE", status: { not: "CANCELLED" } },
+        include: { items: true, payments: true },
+      }),
+      prisma.movement.findMany({
+        where: { type: "PURCHASE" },
+        include: { items: true },
+      }),
+      prisma.expense.findMany(),
+      prisma.customerPayment.findMany(),
+      prisma.cashSession.findMany({ where: { closedAt: { not: null } } }),
+    ]);
+
+  const summaryDays = new Set();
+  for (const row of allSales) summaryDays.add(toDayKey(row.date));
+  for (const row of allPurchases) summaryDays.add(toDayKey(row.date));
+  for (const row of allExpenses) summaryDays.add(toDayKey(row.date));
+  for (const row of allCollections) summaryDays.add(toDayKey(row.date));
+  for (const row of closedSessions) summaryDays.add(toDayKey(row.closedAt));
+
+  for (const dateKey of [...summaryDays].sort()) {
+    const daySales = allSales.filter((row) => toDayKey(row.date) === dateKey);
+    const dayPurchases = allPurchases.filter(
+      (row) => toDayKey(row.date) === dateKey
+    );
+    const dayExpenses = allExpenses.filter(
+      (row) => toDayKey(row.date) === dateKey
+    );
+    const dayCollections = allCollections.filter(
+      (row) => toDayKey(row.date) === dateKey
+    );
+    const daySessions = closedSessions.filter(
+      (row) => toDayKey(row.closedAt) === dateKey
+    );
+
+    const lines = new Map();
+    const addLine = (kind, method, currency, amount) => {
+      if (currency !== "CUP" && currency !== "USD") return;
+      if (!Number.isFinite(amount) || Math.abs(amount) < 0.0001) return;
+      const key = `${kind}|${method}|${currency}`;
+      const current = lines.get(key) ?? { kind, method, currency, amount: 0 };
+      current.amount += amount;
+      lines.set(key, current);
+    };
+    const addCurrency = (target, currency, amount) => {
+      if (currency === "CUP" || currency === "USD") target[currency] += amount;
+    };
+
+    const salesTotal = { CUP: 0, USD: 0 };
+    const purchasesTotal = { CUP: 0, USD: 0 };
+    const expensesTotal = { CUP: 0, USD: 0 };
+    const collectionsTotal = { CUP: 0, USD: 0 };
+
+    for (const sale of daySales) {
+      const total = totalOfMovement(sale);
+      addCurrency(salesTotal, sale.currency, total);
+      if (sale.payments.length > 0) {
+        for (const row of sale.payments) {
+          addLine("SALE", row.method, sale.currency, Number(row.amount));
+        }
+      } else {
+        addLine("SALE", sale.paymentMethod, sale.currency, total);
+      }
+    }
+    for (const purchase of dayPurchases) {
+      const total = totalOfMovement(purchase);
+      addCurrency(purchasesTotal, purchase.currency, total);
+      addLine("PURCHASE", purchase.paymentMethod, purchase.currency, total);
+    }
+    for (const expense of dayExpenses) {
+      addCurrency(expensesTotal, expense.currency, Number(expense.amount));
+      addLine("EXPENSE", expense.method, expense.currency, Number(expense.amount));
+    }
+    for (const payment of dayCollections) {
+      addCurrency(collectionsTotal, payment.currency, Number(payment.amount));
+      addLine("COLLECTION", payment.method, payment.currency, Number(payment.amount));
+    }
+
+    let countedCUP = 0;
+    let countedUSD = 0;
+    let differenceCUP = 0;
+    let differenceUSD = 0;
+
+    for (const session of daySessions) {
+      const expected = {
+        CUP: Number(session.openingCUP),
+        USD: Number(session.openingUSD),
+      };
+      for (const sale of allSales.filter(
+        (row) => row.cashSessionId === session.id
+      )) {
+        const rows = sale.payments ?? [];
+        if (rows.length > 0) {
+          for (const row of rows) {
+            if (row.method === "CASH") {
+              addCurrency(expected, row.currency, Number(row.amount));
+            } else if (row.method === "CREDIT") {
+              addCurrency(expected, sale.currency, Number(sale.paidAmount));
+            } else if (row.method === "MIXED") {
+              addCurrency(expected, row.currency, Number(row.cashAmount ?? 0));
+            } else if (row.method === "DUAL") {
+              addCurrency(expected, "CUP", Number(row.cupAmount ?? 0));
+              addCurrency(expected, "USD", Number(row.usdAmount ?? 0));
+            }
+          }
+        } else if (sale.paymentMethod === "CREDIT") {
+          addCurrency(expected, sale.currency, Number(sale.paidAmount));
+        } else if (sale.paymentMethod !== "TRANSFER") {
+          addCurrency(
+            expected,
+            sale.currency,
+            Number(sale.paidAmount) || totalOfMovement(sale)
+          );
+        }
+      }
+      for (const purchase of allPurchases.filter(
+        (row) => row.cashSessionId === session.id
+      )) {
+        if (purchase.paymentMethod === "CASH") {
+          addCurrency(
+            expected,
+            purchase.currency,
+            -totalOfMovement(purchase)
+          );
+        }
+      }
+      for (const expense of allExpenses.filter(
+        (row) => row.cashSessionId === session.id
+      )) {
+        if (expense.method === "CASH") {
+          addCurrency(expected, expense.currency, -Number(expense.amount));
+        }
+      }
+      for (const payment of allCollections.filter(
+        (row) => row.cashSessionId === session.id
+      )) {
+        if (payment.method === "CASH") {
+          addCurrency(expected, payment.currency, Number(payment.amount));
+        }
+      }
+      const counted = {
+        CUP: Number(session.countedCUP ?? 0),
+        USD: Number(session.countedUSD ?? 0),
+      };
+      countedCUP = round2(countedCUP + counted.CUP);
+      countedUSD = round2(countedUSD + counted.USD);
+      differenceCUP = round2(differenceCUP + counted.CUP - expected.CUP);
+      differenceUSD = round2(differenceUSD + counted.USD - expected.USD);
+    }
+
+    const summaryData = {
+      accountId: account.id,
+      sessionsClosed: daySessions.length,
+      salesCount: daySales.length,
+      purchasesCount: dayPurchases.length,
+      expensesCount: dayExpenses.length,
+      paymentsCount: dayCollections.length,
+      salesTotalCUP: round2(salesTotal.CUP),
+      salesTotalUSD: round2(salesTotal.USD),
+      purchasesTotalCUP: round2(purchasesTotal.CUP),
+      purchasesTotalUSD: round2(purchasesTotal.USD),
+      expensesTotalCUP: round2(expensesTotal.CUP),
+      expensesTotalUSD: round2(expensesTotal.USD),
+      collectionsCUP: round2(collectionsTotal.CUP),
+      collectionsUSD: round2(collectionsTotal.USD),
+      countedCUP,
+      countedUSD,
+      differenceCUP,
+      differenceUSD,
+    };
+    const summary = await prisma.dailySummary.upsert({
+      where: { accountId_date: { accountId: account.id, date: dateKey } },
+      update: summaryData,
+      create: { date: dateKey, ...summaryData },
+    });
+    const lineRows = [...lines.values()].map((line) => ({
+      dailySummaryId: summary.id,
+      kind: line.kind,
+      method: line.method,
+      currency: line.currency,
+      amount: round2(line.amount),
+    }));
+    if (lineRows.length > 0) {
+      await prisma.dailySummaryLine.createMany({ data: lineRows });
+    }
+  }
+
   const counts = {
     productos: await prisma.product.count(),
     almacenes: await prisma.warehouse.count(),
@@ -2606,10 +2934,15 @@ async function main() {
     gastos: await prisma.expense.count(),
     impuestos: await prisma.tax.count(),
     movimientosStock: stockEvents.length,
+    pagosRegistrados: await prisma.movementPayment.count(),
+    denominacionesCaja: await prisma.cashDenominationCount.count(),
+    resumenesDiarios: await prisma.dailySummary.count(),
+    cuentas: await prisma.account.count(),
   };
 
   console.log("Seed completado.");
   console.log(counts);
+  console.log("Cuenta Kchiin creada con tasa USD→CUP de 320.");
   console.log("Usuario administrador: admin@negocio.cu / Negocio2026!");
   console.log("Usuario cajero: caja@negocio.cu / Caja2026!");
 }

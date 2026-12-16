@@ -66,7 +66,7 @@ export function CommandPalette({
         <DialogHeader className="sr-only">
           <DialogTitle>Buscar en el sistema</DialogTitle>
           <DialogDescription>
-            Navega rápidamente a cualquier sección de Mi Negocio.
+            Navega rápidamente a cualquier sección de Kchiin.
           </DialogDescription>
         </DialogHeader>
         <div className="flex items-center gap-3 border-b border-border/50 px-5 py-4">
@@ -137,7 +137,7 @@ export function CommandPalette({
           <span className="flex items-center gap-1.5">
             <CornerDownLeft className="size-3" /> Enter para abrir
           </span>
-          <span>Mi Negocio · Búsqueda rápida</span>
+          <span>Kchiin · Búsqueda rápida</span>
         </div>
       </DialogContent>
     </Dialog>

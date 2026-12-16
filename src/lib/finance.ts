@@ -2,6 +2,8 @@ import { prisma } from "@/lib/prisma";
 import { APP_TIME_ZONE, toNumber } from "@/lib/format";
 import type { Currency } from "@/lib/types";
 import type { Prisma } from "@prisma/client";
+import { greedyDenominationCounts, round2 } from "@/lib/payments";
+import { refreshDailySummary } from "@/lib/daily-summary";
 
 export type Money = Record<Currency, number>;
 
@@ -164,10 +166,19 @@ export async function getCustomerLedger(): Promise<{
   };
 }
 
+export type CashDenominationSummary = {
+  currency: Currency;
+  denomination: number;
+  quantity: number;
+  subtotal: number;
+};
+
 export type CashSummary = {
   opening: Money;
   salesCash: Money;
   salesTransfer: Money;
+  salesMixed: Money;
+  salesDual: Money;
   creditDownpayments: Money;
   purchasesCash: Money;
   expensesCash: Money;
@@ -179,6 +190,7 @@ export type CashSummary = {
   purchasesCount: number;
   expensesCount: number;
   paymentsCount: number;
+  denominations: CashDenominationSummary[];
 };
 
 export type CashSessionSummary = {
@@ -193,7 +205,9 @@ export type CashSessionSummary = {
   summary: CashSummary;
 };
 
-type CashMovement = Prisma.MovementGetPayload<{ include: { items: true } }>;
+type CashMovement = Prisma.MovementGetPayload<{
+  include: { items: true; payments: true };
+}>;
 type CashExpense = Prisma.ExpenseGetPayload<object>;
 type CashPayment = Prisma.CustomerPaymentGetPayload<object>;
 
@@ -222,7 +236,8 @@ function summarizeWindow(
   },
   movements: CashMovement[],
   expenses: CashExpense[],
-  payments: CashPayment[]
+  payments: CashPayment[],
+  denominations: CashDenominationSummary[] = []
 ): CashSummary {
   const opening: Money = {
     CUP: Number(session.openingCUP),
@@ -230,6 +245,8 @@ function summarizeWindow(
   };
   const salesCash = zeroMoney();
   const salesTransfer = zeroMoney();
+  const salesMixed = zeroMoney();
+  const salesDual = zeroMoney();
   const creditDownpayments = zeroMoney();
   const purchasesCash = zeroMoney();
   const expensesCash = zeroMoney();
@@ -245,7 +262,30 @@ function summarizeWindow(
     if (movement.type === "SALE") {
       if (movement.status === "CANCELLED") continue;
       salesCount += 1;
-      if (movement.paymentMethod === "TRANSFER") {
+      const rows = movement.payments ?? [];
+      if (rows.length > 0) {
+        for (const row of rows) {
+          if (row.method === "CASH") {
+            addMoney(salesCash, row.currency, Number(row.amount));
+          } else if (row.method === "TRANSFER") {
+            addMoney(salesTransfer, row.currency, Number(row.amount));
+          } else if (row.method === "CREDIT") {
+            addMoney(
+              creditDownpayments,
+              movement.currency,
+              Number(movement.paidAmount)
+            );
+          } else if (row.method === "MIXED") {
+            addMoney(salesMixed, row.currency, Number(row.amount));
+            addMoney(salesCash, row.currency, Number(row.cashAmount ?? 0));
+            addMoney(salesTransfer, row.currency, Number(row.transferAmount ?? 0));
+          } else if (row.method === "DUAL") {
+            addMoney(salesDual, "CUP", Number(row.amount));
+            addMoney(salesCash, "CUP", Number(row.cupAmount ?? 0));
+            addMoney(salesCash, "USD", Number(row.usdAmount ?? 0));
+          }
+        }
+      } else if (movement.paymentMethod === "TRANSFER") {
         addMoney(salesTransfer, movement.currency, total);
       } else if (movement.paymentMethod === "CREDIT") {
         addMoney(
@@ -321,6 +361,8 @@ function summarizeWindow(
     opening,
     salesCash,
     salesTransfer,
+    salesMixed,
+    salesDual,
     creditDownpayments,
     purchasesCash,
     expensesCash,
@@ -332,6 +374,7 @@ function summarizeWindow(
     purchasesCount,
     expensesCount,
     paymentsCount,
+    denominations,
   };
 }
 
@@ -355,7 +398,7 @@ export async function autoCloseDueSessions(now = new Date()) {
         createdAt: { gte: earliest },
         type: { in: ["SALE", "PURCHASE"] },
       },
-      include: { items: true },
+      include: { items: true, payments: true },
       orderBy: { createdAt: "asc" },
     }),
     prisma.expense.findMany({
@@ -376,14 +419,33 @@ export async function autoCloseDueSessions(now = new Date()) {
       expenses,
       payments
     );
-    await prisma.cashSession.update({
-      where: { id: session.id },
-      data: {
-        closedAt,
-        countedCUP: summary.expected.CUP,
-        countedUSD: summary.expected.USD,
-        autoClosed: true,
-      },
+    const denominationRows = [
+      ...greedyDenominationCounts(summary.expected.CUP, "CUP"),
+      ...greedyDenominationCounts(summary.expected.USD, "USD"),
+    ];
+    await prisma.$transaction(async (tx) => {
+      await tx.cashSession.update({
+        where: { id: session.id },
+        data: {
+          closedAt,
+          countedCUP: summary.expected.CUP,
+          countedUSD: summary.expected.USD,
+          autoClosed: true,
+        },
+      });
+      await tx.cashDenominationCount.deleteMany({
+        where: { cashSessionId: session.id },
+      });
+      if (denominationRows.length > 0) {
+        await tx.cashDenominationCount.createMany({
+          data: denominationRows.map((row) => ({
+            cashSessionId: session.id,
+            currency: row.currency,
+            denomination: row.denomination,
+            quantity: row.quantity,
+          })),
+        });
+      }
     });
     if (session.workShiftId) {
       await prisma.workShift.update({
@@ -391,6 +453,7 @@ export async function autoCloseDueSessions(now = new Date()) {
         data: { status: "COMPLETED" },
       });
     }
+    await refreshDailySummary(closedAt);
   }
 }
 
@@ -405,6 +468,7 @@ export async function getCashSessions(): Promise<{
     include: {
       employee: { select: { name: true } },
       workShift: { select: { startAt: true, endAt: true } },
+      denominations: true,
     },
   });
   if (sessions.length === 0) return { sessions: [], open: null };
@@ -416,7 +480,7 @@ export async function getCashSessions(): Promise<{
         createdAt: { gte: earliest },
         type: { in: ["SALE", "PURCHASE"] },
       },
-      include: { items: true },
+      include: { items: true, payments: true },
       orderBy: { createdAt: "asc" },
     }),
     prisma.expense.findMany({
@@ -429,27 +493,48 @@ export async function getCashSessions(): Promise<{
     }),
   ]);
 
-  const summaries: CashSessionSummary[] = sessions.map((session) => ({
-    id: session.id,
-    openedAt: session.openedAt,
-    closedAt: session.closedAt,
-    autoCloseAt: session.autoCloseAt,
-    autoClosed: session.autoClosed,
-    notes: session.notes,
-    employeeName: session.employee?.name ?? null,
-    shiftLabel: session.workShift
-      ? `${session.workShift.startAt.toLocaleTimeString("es-ES", {
-          hour: "2-digit",
-          minute: "2-digit",
-          timeZone: APP_TIME_ZONE,
-        })} – ${session.workShift.endAt.toLocaleTimeString("es-ES", {
-          hour: "2-digit",
-          minute: "2-digit",
-          timeZone: APP_TIME_ZONE,
-        })}`
-      : null,
-    summary: summarizeWindow(session, movements, expenses, payments),
-  }));
+  const summaries: CashSessionSummary[] = sessions.map((session) => {
+    const denominations: CashDenominationSummary[] = session.denominations
+      .filter((row) => row.quantity > 0)
+      .map((row): CashDenominationSummary => ({
+        currency: row.currency === "USD" ? "USD" : "CUP",
+        denomination: Number(row.denomination),
+        quantity: row.quantity,
+        subtotal: round2(Number(row.denomination) * row.quantity),
+      }))
+      .sort((a, b) =>
+        a.currency === b.currency
+          ? b.denomination - a.denomination
+          : a.currency.localeCompare(b.currency)
+      );
+    return {
+      id: session.id,
+      openedAt: session.openedAt,
+      closedAt: session.closedAt,
+      autoCloseAt: session.autoCloseAt,
+      autoClosed: session.autoClosed,
+      notes: session.notes,
+      employeeName: session.employee?.name ?? null,
+      shiftLabel: session.workShift
+        ? `${session.workShift.startAt.toLocaleTimeString("es-ES", {
+            hour: "2-digit",
+            minute: "2-digit",
+            timeZone: APP_TIME_ZONE,
+          })} – ${session.workShift.endAt.toLocaleTimeString("es-ES", {
+            hour: "2-digit",
+            minute: "2-digit",
+            timeZone: APP_TIME_ZONE,
+          })}`
+        : null,
+      summary: summarizeWindow(
+        session,
+        movements,
+        expenses,
+        payments,
+        denominations
+      ),
+    };
+  });
 
   return {
     sessions: summaries,

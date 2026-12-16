@@ -27,6 +27,16 @@ import {
   type RecipeRequirement,
 } from "@/lib/recipe-tree";
 import { convertQuantity, roundQuantity, unitLabel } from "@/lib/units";
+import { currentUsdToCupRate } from "@/lib/auth";
+import {
+  CASH_DENOMINATIONS,
+  buildSalePayment,
+  countedFromDenominations,
+  denominationFieldName,
+  round2,
+  type PaymentRowInput,
+} from "@/lib/payments";
+import { refreshDailySummary } from "@/lib/daily-summary";
 
 const BUSINESS_PATHS = [
   "/",
@@ -522,7 +532,14 @@ function parseItems(formData: FormData): ItemInput[] {
 }
 
 function paymentForSale(raw: string): PaymentMethod {
-  return raw === "TRANSFER" || raw === "CREDIT" ? raw : "CASH";
+  return isPaymentMethod(raw) ? raw : "CASH";
+}
+
+function optionalNumber(formData: FormData, key: string): number | undefined {
+  const raw = str(formData.get(key));
+  if (raw === "") return undefined;
+  const value = parseFloat(raw.replace(",", "."));
+  return Number.isFinite(value) ? value : undefined;
 }
 
 export async function createMovement(type: MovementType, formData: FormData) {
@@ -579,6 +596,7 @@ export async function createMovement(type: MovementType, formData: FormData) {
   try {
     const inventory = await ensureInventorySetup();
     const cashSessionId = await getOpenCashSessionId();
+    const fallbackRate = await currentUsdToCupRate();
 
     const warehouseId =
       type === "SALE"
@@ -718,14 +736,32 @@ export async function createMovement(type: MovementType, formData: FormData) {
       );
 
       let paidAmount = total;
-      if (type === "SALE" && (paymentMethod === "CREDIT" || status === "OPEN")) {
-        const received = Math.max(0, num(formData.get("paidAmount")));
-        if (received > total + 0.001) {
+      let paymentRow: PaymentRowInput | null = null;
+      if (type === "SALE") {
+        const built = buildSalePayment({
+          method: paymentMethod,
+          currency,
+          total,
+          paidAmountRaw: num(formData.get("paidAmount")),
+          mixedCashPercentRaw: optionalNumber(formData, "mixedCashPercent"),
+          mixedTransferPercentRaw: optionalNumber(formData, "mixedTransferPercent"),
+          dualUsdRaw: optionalNumber(formData, "dualUsdAmount"),
+          exchangeRateRaw: optionalNumber(formData, "exchangeRate"),
+          fallbackRate,
+        });
+        if ("error" in built) throw new Error(built.error);
+        paidAmount = built.paidAmount;
+        if (
+          (paymentMethod === "CREDIT" || status === "OPEN") &&
+          paidAmount > total + 0.001
+        ) {
           throw new Error(
             "El adelanto no puede ser mayor que el total de la venta."
           );
         }
-        paidAmount = received;
+        paymentRow = built.row;
+      } else if (type === "PURCHASE") {
+        paidAmount = total;
       }
       if (type === "LOSS") paidAmount = 0;
 
@@ -740,16 +776,16 @@ export async function createMovement(type: MovementType, formData: FormData) {
           paymentMethod,
           attachment,
           attachmentName,
-          paidAmount:
-            Math.round(
-              (type === "SALE" ? paidAmount : type === "PURCHASE" ? total : 0) *
-                100
-            ) / 100,
+          paidAmount: round2(paidAmount),
           customerId: type === "SALE" ? customerId : null,
           supplierId,
           employeeId,
           warehouseId,
           cashSessionId,
+          payments:
+            type === "SALE" && paymentRow
+              ? { create: [{ ...paymentRow }] }
+              : undefined,
           items: {
             create: detailed.map((item) => ({
               productId: item.productId,
@@ -831,6 +867,7 @@ export async function createMovement(type: MovementType, formData: FormData) {
       return movement;
     });
 
+    await refreshDailySummary(date);
     revalidateBusiness();
     return { ok: true, id: result.id };
   } catch (e) {
@@ -867,6 +904,7 @@ export async function updateSale(id: string, formData: FormData) {
 
     const inventory = await ensureInventorySetup();
     const storeId = inventory.store.id;
+    const fallbackRate = await currentUsdToCupRate();
     const requestedStatus = str(formData.get("status"));
     const status =
       requestedStatus === "CANCELLED"
@@ -988,17 +1026,34 @@ export async function updateSale(id: string, formData: FormData) {
             return acc + item.quantity * price;
           }, 0);
 
-    let paidAmount = total;
+    let paidAmount = round2(total);
+    let paymentRow: PaymentRowInput | null = null;
     if (status === "CANCELLED") {
       paidAmount = 0;
-    } else if (paymentMethod === "CREDIT" || status === "OPEN") {
-      const received = Math.max(0, num(formData.get("paidAmount")));
-      if (received > total + 0.001) {
+    } else {
+      const built = buildSalePayment({
+        method: status === "OPEN" ? "CREDIT" : paymentMethod,
+        currency: movement.currency as "CUP" | "USD",
+        total,
+        paidAmountRaw: num(formData.get("paidAmount")),
+        mixedCashPercentRaw: optionalNumber(formData, "mixedCashPercent"),
+        mixedTransferPercentRaw: optionalNumber(formData, "mixedTransferPercent"),
+        dualUsdRaw: optionalNumber(formData, "dualUsdAmount"),
+        exchangeRateRaw: optionalNumber(formData, "exchangeRate"),
+        fallbackRate,
+      });
+      if ("error" in built) return { error: built.error };
+      paidAmount = built.paidAmount;
+      if (
+        (status === "OPEN" ||
+          paymentMethod === "CREDIT") &&
+        paidAmount > total + 0.001
+      ) {
         return {
           error: "El adelanto no puede ser mayor que el total de la venta.",
         };
       }
-      paidAmount = received;
+      paymentRow = built.row;
     }
 
     const result = await prisma.$transaction(async (tx) => {
@@ -1086,6 +1141,13 @@ export async function updateSale(id: string, formData: FormData) {
         });
       }
 
+      await tx.movementPayment.deleteMany({ where: { movementId: id } });
+      if (status !== "CANCELLED" && paymentRow) {
+        await tx.movementPayment.create({
+          data: { movementId: id, ...paymentRow },
+        });
+      }
+
       await tx.movement.update({
         where: { id },
         data: {
@@ -1095,14 +1157,21 @@ export async function updateSale(id: string, formData: FormData) {
           notes: str(formData.get("notes")) || null,
           dueDate: parseOptionalDate(str(formData.get("dueDate"))),
           date: parseDate(str(formData.get("date"))),
-          paymentMethod,
-          paidAmount: Math.round(paidAmount * 100) / 100,
+          paymentMethod:
+            status === "OPEN"
+              ? "CREDIT"
+              : status === "CANCELLED"
+                ? movement.paymentMethod
+                : paymentMethod,
+          paidAmount: round2(paidAmount),
         },
       });
 
       return { ok: true };
     });
 
+    await refreshDailySummary(movement.date);
+    await refreshDailySummary(parseDate(str(formData.get("date"))));
     revalidateBusiness();
     return result;
   } catch (e) {
@@ -1314,6 +1383,7 @@ export async function createCustomerPayment(formData: FormData) {
         cashSessionId,
       },
     });
+    await refreshDailySummary(date);
     revalidateBusiness();
     return { ok: true };
   } catch {
@@ -1323,7 +1393,12 @@ export async function createCustomerPayment(formData: FormData) {
 
 export async function deleteCustomerPayment(id: string) {
   try {
+    const payment = await prisma.customerPayment.findUnique({
+      where: { id },
+      select: { date: true },
+    });
     await prisma.customerPayment.delete({ where: { id } });
+    if (payment) await refreshDailySummary(payment.date);
     revalidateBusiness();
     return { ok: true };
   } catch {
@@ -1413,6 +1488,7 @@ export async function createExpense(formData: FormData) {
         cashSessionId,
       },
     });
+    await refreshDailySummary(date);
     revalidateBusiness();
     return { ok: true };
   } catch {
@@ -1422,7 +1498,12 @@ export async function createExpense(formData: FormData) {
 
 export async function deleteExpense(id: string) {
   try {
+    const expense = await prisma.expense.findUnique({
+      where: { id },
+      select: { date: true },
+    });
     await prisma.expense.delete({ where: { id } });
+    if (expense) await refreshDailySummary(expense.date);
     revalidateBusiness();
     return { ok: true };
   } catch {
@@ -2221,17 +2302,61 @@ export async function closeCashSession(id: string, formData: FormData) {
     if (!session) return { error: "Caja no encontrada" };
     if (session.closedAt) return { error: "Esta caja ya está cerrada" };
 
+    const rawDenominations = new Map<
+      string,
+      { currency: "CUP" | "USD"; denomination: number; quantity: number }
+    >();
+    let hasDenominationInput = false;
+    for (const currency of ["CUP", "USD"] as const) {
+      for (const denomination of CASH_DENOMINATIONS[currency]) {
+        const field = denominationFieldName(currency, denomination);
+        const raw = str(formData.get(field));
+        if (raw === "") continue;
+        const quantity = Math.max(0, Math.trunc(parseFloat(raw) || 0));
+        hasDenominationInput = true;
+        if (quantity > 0) {
+          rawDenominations.set(`${currency}:${denomination}`, {
+            currency,
+            denomination,
+            quantity,
+          });
+        }
+      }
+    }
+    const denominationRows = [...rawDenominations.values()];
+    const countedCUP = hasDenominationInput
+      ? countedFromDenominations(denominationRows, "CUP")
+      : round2(Math.max(0, num(formData.get("countedCUP"))));
+    const countedUSD = hasDenominationInput
+      ? countedFromDenominations(denominationRows, "USD")
+      : round2(Math.max(0, num(formData.get("countedUSD"))));
+
     await prisma.$transaction(async (tx) => {
       await tx.cashSession.update({
         where: { id },
         data: {
           closedAt: new Date(),
-          countedCUP: Math.max(0, num(formData.get("countedCUP"))),
-          countedUSD: Math.max(0, num(formData.get("countedUSD"))),
+          countedCUP,
+          countedUSD,
           notes: str(formData.get("notes")) || session.notes,
           autoClosed: false,
         },
       });
+      if (hasDenominationInput) {
+        await tx.cashDenominationCount.deleteMany({
+          where: { cashSessionId: id },
+        });
+        if (denominationRows.length > 0) {
+          await tx.cashDenominationCount.createMany({
+            data: denominationRows.map((row) => ({
+              cashSessionId: id,
+              currency: row.currency,
+              denomination: row.denomination,
+              quantity: row.quantity,
+            })),
+          });
+        }
+      }
       if (session.workShiftId) {
         await tx.workShift.update({
           where: { id: session.workShiftId },
@@ -2239,6 +2364,7 @@ export async function closeCashSession(id: string, formData: FormData) {
         });
       }
     });
+    await refreshDailySummary(new Date());
     revalidateBusiness();
     return { ok: true };
   } catch {

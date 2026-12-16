@@ -10,9 +10,9 @@ import {
   Menu,
   ScanBarcode,
   Search,
-  Store,
   X,
 } from "lucide-react";
+import { KchiinMark } from "@/components/kchiin-mark";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { UserMenu } from "@/components/user-menu";
 import { CommandPalette } from "@/components/command-palette";
@@ -47,27 +47,37 @@ function Brand({ onNavigate }: { onNavigate?: () => void }) {
       onClick={onNavigate}
       className="flex items-center gap-3 rounded-2xl px-1.5 py-1"
     >
-      <span className="flex size-11 shrink-0 items-center justify-center rounded-2xl bg-[linear-gradient(135deg,var(--primary),color-mix(in_oklch,var(--chart-1)_55%,var(--primary)))] text-primary-foreground shadow-[var(--shadow-button)]">
-        <Store className="size-5" />
+      <span className="kchiin-mark flex size-11 shrink-0 items-center justify-center rounded-2xl text-primary-foreground shadow-[var(--shadow-button)]">
+        <KchiinMark className="size-6" />
       </span>
       <span className="min-w-0">
-        <span className="block font-heading text-[1.05rem] leading-tight font-bold tracking-tight">
-          Mi Negocio
+        <span className="kchiin-wordmark block font-heading text-[1.08rem] leading-tight font-bold tracking-tight">
+          Kchiin
         </span>
-        <span className="block text-[0.68rem] font-medium tracking-[0.14em] text-muted-foreground uppercase">
-          ERP de tienda
+        <span className="block text-[0.66rem] font-medium tracking-[0.17em] text-muted-foreground uppercase">
+          Gestión de tienda
         </span>
       </span>
     </Link>
   );
 }
 
-function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
+function NavLinks({
+  onNavigate,
+  isAdmin,
+}: {
+  onNavigate?: () => void;
+  isAdmin: boolean;
+}) {
   const pathname = usePathname();
+  const groups = NAV_GROUPS.map((group) => ({
+    ...group,
+    items: group.items.filter((item) => !item.adminOnly || isAdmin),
+  })).filter((group) => group.items.length > 0);
 
   return (
     <nav className="space-y-5" aria-label="Navegación principal">
-      {NAV_GROUPS.map((group) => (
+      {groups.map((group) => (
         <div key={group.label}>
           <p className="mb-1.5 px-3 text-[0.63rem] font-semibold tracking-[0.18em] text-muted-foreground/70 uppercase">
             {group.label}
@@ -146,11 +156,25 @@ export function AppShell({ children }: { children: ReactNode }) {
   const current = findNavItem(pathname);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [role, setRole] = useState<string | null>(null);
   const todayLabel = useSyncExternalStore<string | null>(
     subscribeToNothing,
     getTodayLabel,
     () => null
   );
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/api/auth/me")
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.user?.role) setRole(data.user.role);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
@@ -182,7 +206,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               <SaleShortcut />
             </div>
             <div className="no-scrollbar -mx-1 mt-5 flex-1 overflow-y-auto px-1 pb-4">
-              <NavLinks />
+              <NavLinks isAdmin={role === "ADMIN"} />
             </div>
             <div className="mt-2 border-t border-sidebar-border/60 pt-3">
               <ThemeToggle />
@@ -211,7 +235,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               </Button>
 
               <div className="hidden min-w-0 items-center gap-1.5 text-sm md:flex">
-                <span className="text-muted-foreground">Mi Negocio</span>
+                <span className="text-muted-foreground">Kchiin</span>
                 <ChevronRight className="size-3.5 text-muted-foreground/50" />
                 <span className="truncate font-semibold">
                   {current?.label ?? "Inicio"}
@@ -326,7 +350,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               <SaleShortcut onNavigate={() => setMobileOpen(false)} />
             </div>
             <div className="no-scrollbar mt-6 flex-1 overflow-y-auto pb-6">
-              <NavLinks onNavigate={() => setMobileOpen(false)} />
+              <NavLinks
+                onNavigate={() => setMobileOpen(false)}
+                isAdmin={role === "ADMIN"}
+              />
             </div>
             <div className="space-y-2 border-t border-sidebar-border/60 pt-3">
               <ThemeToggle />

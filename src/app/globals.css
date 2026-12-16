@@ -190,6 +190,26 @@
     box-shadow: var(--shadow-soft);
   }
 
+  /* Identidad visual Kchiin: verde selva, oro cálido y marca propia. */
+  .kchiin-mark {
+    background:
+      radial-gradient(circle at 26% 20%, oklch(0.84 0.14 78 / 0.92), transparent 46%),
+      linear-gradient(
+        140deg,
+        oklch(0.4 0.1 170),
+        oklch(0.52 0.115 158) 55%,
+        oklch(0.38 0.08 190)
+      );
+    box-shadow:
+      inset 0 1px 0 oklch(1 0 0 / 0.28),
+      0 10px 22px -12px oklch(0.34 0.08 165 / 0.65);
+  }
+
+  .kchiin-wordmark {
+    letter-spacing: -0.035em;
+    font-feature-settings: "ss01" 1;
+  }
+
   .soft-panel-sm {
     background: var(--card);
     box-shadow: var(--shadow-soft-sm);

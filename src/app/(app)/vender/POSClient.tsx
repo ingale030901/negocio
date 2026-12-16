@@ -3,10 +3,12 @@
 import { useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import {
+  ArrowLeftRight,
   Banknote,
   Check,
   ChevronDown,
   CircleDot,
+  Coins,
   CreditCard,
   HandCoins,
   History,
@@ -90,6 +92,7 @@ type SuccessState = {
   change: number;
   due: number;
   open: boolean;
+  detail?: string;
 };
 
 const paymentOptions: {
@@ -100,6 +103,8 @@ const paymentOptions: {
   { value: "CASH", label: "Efectivo", icon: Banknote },
   { value: "TRANSFER", label: "Transfer.", icon: CreditCard },
   { value: "CREDIT", label: "Fiado", icon: HandCoins },
+  { value: "MIXED", label: "Mixto", icon: ArrowLeftRight },
+  { value: "DUAL", label: "Doble moneda", icon: Coins },
 ];
 
 export function POSClient({
@@ -108,12 +113,14 @@ export function POSClient({
   employees,
   cashOpen,
   today,
+  usdToCupRate,
 }: {
   products: POSProduct[];
   customers: POSCustomer[];
   employees: POSEmployee[];
   cashOpen: boolean;
   today: string;
+  usdToCupRate: number;
 }) {
   const router = useRouter();
   const initialCurrency: Currency = products.some(
@@ -134,6 +141,8 @@ export function POSClient({
   const [openOrder, setOpenOrder] = useState(false);
   const [received, setReceived] = useState("");
   const [downpayment, setDownpayment] = useState("");
+  const [mixedTransferPercent, setMixedTransferPercent] = useState("50");
+  const [dualUsd, setDualUsd] = useState("");
   const [notes, setNotes] = useState("");
   const [date, setDate] = useState(today);
   const [message, setMessage] = useState<{ error?: string; success?: string }>({});
@@ -199,6 +208,16 @@ export function POSClient({
   const change = receivedNumber - total;
   const downpaymentNumber = downpayment === "" ? 0 : Number(downpayment);
   const due = total - downpaymentNumber;
+  const mixedTransferPct = Math.min(
+    100,
+    Math.max(0, mixedTransferPercent === "" ? 0 : Number(mixedTransferPercent) || 0)
+  );
+  const mixedCashPct = Math.round((100 - mixedTransferPct) * 100) / 100;
+  const mixedCashAmount = Math.round((total * mixedCashPct) / 100 * 100) / 100;
+  const mixedTransferAmount = Math.round((total - mixedCashAmount) * 100) / 100;
+  const dualUsdNumber = Math.max(0, Number(dualUsd) || 0);
+  const dualUsdValue = Math.round(dualUsdNumber * usdToCupRate * 100) / 100;
+  const dualCupRemainder = Math.round(Math.max(0, total - dualUsdValue) * 100) / 100;
 
   function switchCurrency(next: Currency) {
     if (cart.length > 0) return;
@@ -263,6 +282,8 @@ export function POSClient({
     setCart([]);
     setReceived("");
     setDownpayment("");
+    setMixedTransferPercent("50");
+    setDualUsd("");
     setNotes("");
     setMessage({});
   }
@@ -307,6 +328,38 @@ export function POSClient({
       setMessage({ error: "El adelanto no puede superar el total." });
       return;
     }
+    if (paymentMethod === "MIXED" && !openOrder) {
+      if (
+        !Number.isFinite(Number(mixedTransferPercent)) ||
+        Number(mixedTransferPercent) < 0 ||
+        Number(mixedTransferPercent) > 100
+      ) {
+        setMessage({
+          error: "El porcentaje de transferencia debe estar entre 0 y 100.",
+        });
+        return;
+      }
+    }
+    if (paymentMethod === "DUAL" && !openOrder) {
+      if (currency !== "CUP") {
+        setMessage({
+          error: "El pago doble moneda solo está disponible en ventas en CUP.",
+        });
+        return;
+      }
+      if (dualUsdNumber <= 0) {
+        setMessage({
+          error: "Indica cuántos USD entrega el cliente en el pago doble moneda.",
+        });
+        return;
+      }
+      if (dualUsdValue > total + 0.001) {
+        setMessage({
+          error: "La parte en USD supera el total de la venta.",
+        });
+        return;
+      }
+    }
 
     const effectiveMethod: PaymentMethod = openOrder ? "CREDIT" : paymentMethod;
     const formData = new FormData();
@@ -319,6 +372,14 @@ export function POSClient({
       "paidAmount",
       effectiveMethod === "CREDIT" ? String(downpaymentNumber) : String(total)
     );
+    if (effectiveMethod === "MIXED") {
+      formData.set("mixedTransferPercent", String(mixedTransferPct));
+      formData.set("mixedCashPercent", String(mixedCashPct));
+    }
+    if (effectiveMethod === "DUAL") {
+      formData.set("dualUsdAmount", String(dualUsdNumber));
+      formData.set("exchangeRate", String(usdToCupRate));
+    }
     formData.set("date", date);
     formData.set("notes", notes);
     for (const item of cart) {
@@ -336,6 +397,12 @@ export function POSClient({
       effectiveMethod === "CREDIT" ? Math.max(0, due) : 0;
     const customerName =
       customerId === "none" ? null : (selectedCustomer?.name ?? null);
+    const saleDetail =
+      effectiveMethod === "MIXED"
+        ? `${mixedCashPct}% efectivo · ${mixedTransferPct}% transferencia`
+        : effectiveMethod === "DUAL"
+          ? `${dualUsdNumber} USD × ${usdToCupRate} · ${formatMoney(dualCupRemainder, "CUP")} en CUP`
+          : undefined;
 
     startTransition(async () => {
       const result = await createSale(formData);
@@ -351,10 +418,13 @@ export function POSClient({
         change: saleChange,
         due: saleDue,
         open: openOrder,
+        detail: saleDetail,
       });
       setCart([]);
       setReceived("");
       setDownpayment("");
+      setMixedTransferPercent("50");
+      setDualUsd("");
       setNotes("");
       setMessage({});
       router.refresh();
@@ -382,6 +452,11 @@ export function POSClient({
               ? "Por cobrar en el historial"
               : PAYMENT_METHOD_LABELS[success.method]}
           </p>
+          {success.detail && (
+            <p className="mt-0.5 text-[0.68rem] text-muted-foreground">
+              {success.detail}
+            </p>
+          )}
           <p className="mt-5 font-heading text-3xl font-bold tracking-tight tabular-nums">
             {formatMoney(success.total, success.currency)}
           </p>
@@ -691,6 +766,115 @@ export function POSClient({
                         {formatMoney(Math.max(0, due), currency)}
                       </span>
                     </p>
+                  </div>
+                )}
+
+                {!openOrder && paymentMethod === "MIXED" && (
+                  <div className="space-y-2 rounded-xl bg-muted/35 p-3">
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <Label
+                          htmlFor="mixed-transfer"
+                          className="text-[0.68rem] text-muted-foreground"
+                        >
+                          % Transferencia
+                        </Label>
+                        <Input
+                          id="mixed-transfer"
+                          type="number"
+                          inputMode="decimal"
+                          step="0.01"
+                          min="0"
+                          max="100"
+                          value={mixedTransferPercent}
+                          onChange={(event) =>
+                            setMixedTransferPercent(event.target.value)
+                          }
+                          className="h-9"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <Label className="text-[0.68rem] text-muted-foreground">
+                          % Efectivo
+                        </Label>
+                        <Input
+                          type="number"
+                          value={mixedCashPct}
+                          readOnly
+                          tabIndex={-1}
+                          className="h-9 bg-muted/50 text-muted-foreground"
+                        />
+                      </div>
+                    </div>
+                    <div className="space-y-0.5 text-[0.68rem]">
+                      <p className="flex justify-between gap-2">
+                        <span className="text-muted-foreground">
+                          Transferencia ({mixedTransferPct}%)
+                        </span>
+                        <span className="font-semibold tabular-nums">
+                          {formatMoney(mixedTransferAmount, currency)}
+                        </span>
+                      </p>
+                      <p className="flex justify-between gap-2">
+                        <span className="text-muted-foreground">
+                          Efectivo ({mixedCashPct}%)
+                        </span>
+                        <span className="font-semibold tabular-nums">
+                          {formatMoney(mixedCashAmount, currency)}
+                        </span>
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {!openOrder && paymentMethod === "DUAL" && (
+                  <div className="space-y-2 rounded-xl bg-muted/35 p-3">
+                    {currency !== "CUP" ? (
+                      <p className="text-[0.68rem] text-amber-700 dark:text-amber-300">
+                        El pago doble moneda solo está disponible para ventas en
+                        CUP.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="space-y-1">
+                          <Label
+                            htmlFor="dual-usd"
+                            className="text-[0.68rem] text-muted-foreground"
+                          >
+                            USD recibidos (tasa {usdToCupRate} CUP/USD)
+                          </Label>
+                          <Input
+                            id="dual-usd"
+                            type="number"
+                            inputMode="decimal"
+                            step="0.01"
+                            min="0"
+                            value={dualUsd}
+                            onChange={(event) => setDualUsd(event.target.value)}
+                            placeholder="0.00"
+                            className="h-9"
+                          />
+                        </div>
+                        <div className="space-y-0.5 text-[0.68rem]">
+                          <p className="flex justify-between gap-2">
+                            <span className="text-muted-foreground">
+                              Equivalente USD
+                            </span>
+                            <span className="font-semibold tabular-nums">
+                              {formatMoney(dualUsdValue, "CUP")}
+                            </span>
+                          </p>
+                          <p className="flex justify-between gap-2">
+                            <span className="text-muted-foreground">
+                              Resto en efectivo CUP
+                            </span>
+                            <span className="font-semibold tabular-nums">
+                              {formatMoney(dualCupRemainder, "CUP")}
+                            </span>
+                          </p>
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

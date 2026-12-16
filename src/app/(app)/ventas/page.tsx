@@ -7,6 +7,7 @@ import { movementCost, movementTotal } from "@/lib/finance";
 import { ensureInventorySetup } from "@/lib/inventory";
 import { formatMoney } from "@/lib/format";
 import type { Currency } from "@/lib/types";
+import { currentUsdToCupRate } from "@/lib/auth";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
@@ -19,7 +20,7 @@ async function getSalesData() {
   try {
     await connection();
     const inventory = await ensureInventorySetup();
-    const [sales, customers, products] = await Promise.all([
+    const [sales, customers, products, usdToCupRate] = await Promise.all([
       prisma.movement.findMany({
         where: { type: "SALE" },
         include: { items: { include: { product: true } }, customer: true },
@@ -30,6 +31,7 @@ async function getSalesData() {
         orderBy: { name: "asc" },
         include: { stockLevels: true },
       }),
+      currentUsdToCupRate(),
     ]);
 
     const now = new Date();
@@ -121,6 +123,7 @@ async function getSalesData() {
         .reduce((acc, sale) => acc + movementTotal(sale), 0),
       startOfToday: startOfToday.toISOString(),
       startOfMonth: startOfMonth.toISOString(),
+      usdToCupRate,
     };
   } catch {
     return null;
@@ -179,6 +182,7 @@ async function SalesContent() {
         customers={data.customers}
         startOfToday={data.startOfToday}
         startOfMonth={data.startOfMonth}
+        usdToCupRate={data.usdToCupRate}
       />
     </>
   );

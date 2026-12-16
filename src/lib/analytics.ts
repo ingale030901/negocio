@@ -11,7 +11,12 @@ import {
   type Money,
 } from "@/lib/finance";
 import { ensureInventorySetup } from "@/lib/inventory";
-import type { Currency } from "@/lib/types";
+import {
+  addSalePaymentToMix,
+  emptyPaymentMix,
+  type PaymentMix,
+} from "@/lib/payments";
+import { PAYMENT_METHODS, type Currency } from "@/lib/types";
 
 const DAY = 24 * 60 * 60 * 1000;
 const CURRENCIES = ["CUP", "USD"] as const;
@@ -528,6 +533,7 @@ export async function getAnalytics(rawPeriod?: string) {
             product: { select: { name: true, unit: true, costPrice: true } },
           },
         },
+        payments: true,
       },
       orderBy: { date: "desc" },
     }),
@@ -1007,26 +1013,17 @@ export async function getAnalytics(rawPeriod?: string) {
     expenseByCategory.set(expense.category, row);
   }
 
-  const paymentMix: Record<
-    Currency,
-    { CASH: number; TRANSFER: number; CREDIT: number }
-  > = {
-    CUP: { CASH: 0, TRANSFER: 0, CREDIT: 0 },
-    USD: { CASH: 0, TRANSFER: 0, CREDIT: 0 },
-  };
+  const paymentMix: PaymentMix = emptyPaymentMix();
   for (const sale of selectedSales) {
-    const currency = sale.currency as Currency;
-    if (!paymentMix[currency]) continue;
-    const method =
-      sale.paymentMethod === "TRANSFER"
-        ? "TRANSFER"
-        : sale.paymentMethod === "CREDIT"
-          ? "CREDIT"
-          : "CASH";
-    paymentMix[currency][method] += movementTotal(sale);
+    addSalePaymentToMix(paymentMix, {
+      currency: sale.currency,
+      paymentMethod: sale.paymentMethod,
+      total: movementTotal(sale),
+      payments: sale.payments,
+    });
   }
   for (const currency of CURRENCIES) {
-    for (const method of ["CASH", "TRANSFER", "CREDIT"] as const) {
+    for (const method of PAYMENT_METHODS) {
       paymentMix[currency][method] = round(paymentMix[currency][method]);
     }
   }

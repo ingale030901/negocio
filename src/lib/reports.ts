@@ -1,6 +1,11 @@
 import { prisma } from "@/lib/prisma";
 import { connection } from "next/server";
 import { movementCost, movementTotal } from "@/lib/finance";
+import {
+  addSalePaymentToMix,
+  emptyPaymentMix,
+  type PaymentMix,
+} from "@/lib/payments";
 
 export type PeriodTotals = {
   revenue: number;
@@ -76,7 +81,10 @@ export async function getReports() {
   const [sales, purchases, losses, expenses, taxes] = await Promise.all([
     prisma.movement.findMany({
       where: { type: "SALE", status: { not: "CANCELLED" } },
-      include: { items: { include: { product: true } } },
+      include: {
+        items: { include: { product: true } },
+        payments: true,
+      },
       orderBy: { date: "desc" },
     }),
     prisma.movement.findMany({
@@ -262,23 +270,14 @@ export async function getReports() {
     .sort((a, b) => b.revenue - a.revenue)
     .slice(0, 8);
 
-  const paymentBreakdown: Record<
-    string,
-    { CASH: number; TRANSFER: number; CREDIT: number }
-  > = {
-    CUP: { CASH: 0, TRANSFER: 0, CREDIT: 0 },
-    USD: { CASH: 0, TRANSFER: 0, CREDIT: 0 },
-  };
+  const paymentBreakdown: PaymentMix = emptyPaymentMix();
   for (const sale of monthlySales) {
-    const totals = paymentBreakdown[sale.currency];
-    if (!totals) continue;
-    const method =
-      sale.paymentMethod === "TRANSFER"
-        ? "TRANSFER"
-        : sale.paymentMethod === "CREDIT"
-          ? "CREDIT"
-          : "CASH";
-    totals[method] += movementTotal(sale);
+    addSalePaymentToMix(paymentBreakdown, {
+      currency: sale.currency,
+      paymentMethod: sale.paymentMethod,
+      total: movementTotal(sale),
+      payments: sale.payments,
+    });
   }
 
   const expenseByCategory = new Map<

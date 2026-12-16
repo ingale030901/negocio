@@ -28,6 +28,7 @@ export async function signUp(
   formData: FormData
 ): Promise<AuthState> {
   const name = String(formData.get("name") ?? "").trim();
+  const businessInput = String(formData.get("businessName") ?? "").trim();
   const email = cleanEmail(formData.get("email"));
   const password = String(formData.get("password") ?? "");
   const confirm = String(formData.get("confirmPassword") ?? "");
@@ -46,13 +47,35 @@ export async function signUp(
     return { error: "Ya existe una cuenta con ese correo." };
   }
 
-  const userCount = await prisma.user.count();
+  const baseSlug =
+    (businessInput || name)
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 32) || "kchiin";
+  let slug = baseSlug;
+  let suffix = 2;
+  while (await prisma.account.findUnique({ where: { slug } })) {
+    slug = `${baseSlug}-${suffix++}`;
+  }
+
+  const account = await prisma.account.create({
+    data: {
+      name: businessInput || `${name} · Kchiin`,
+      slug,
+      usdToCupRate: 320,
+    },
+  });
+
   const user = await prisma.user.create({
     data: {
       name,
       email,
       passwordHash: hashPassword(password),
-      role: userCount === 0 ? "ADMIN" : "CASHIER",
+      role: "ADMIN",
+      accountId: account.id,
       lastLoginAt: new Date(),
     },
   });

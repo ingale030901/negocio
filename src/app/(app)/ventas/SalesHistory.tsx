@@ -134,6 +134,7 @@ let draftKey = 1;
 function methodTone(method: string) {
   if (method === "CREDIT") return "warning" as const;
   if (method === "TRANSFER") return "info" as const;
+  if (method === "MIXED" || method === "DUAL") return "info" as const;
   return "success" as const;
 }
 
@@ -157,12 +158,14 @@ export function SalesHistory({
   customers,
   startOfToday,
   startOfMonth,
+  usdToCupRate,
 }: {
   sales: SaleHistoryRow[];
   products: SaleProductRow[];
   customers: CustomerOption[];
   startOfToday: string;
   startOfMonth: string;
+  usdToCupRate: number;
 }) {
   const router = useRouter();
   const [search, setSearch] = useState("");
@@ -188,9 +191,13 @@ export function SalesHistory({
   const [draftDate, setDraftDate] = useState("");
   const [draftDueDate, setDraftDueDate] = useState("");
   const [draftPaid, setDraftPaid] = useState("");
+  const [draftMixedTransfer, setDraftMixedTransfer] = useState("50");
+  const [draftDualUsd, setDraftDualUsd] = useState("");
 
   const [settleSale, setSettleSale] = useState<SaleHistoryRow | null>(null);
   const [settleMethod, setSettleMethod] = useState("CASH");
+  const [settleMixedTransfer, setSettleMixedTransfer] = useState("50");
+  const [settleDualUsd, setSettleDualUsd] = useState("");
 
   const filtered = useMemo(() => {
     const needle = search.trim().toLowerCase();
@@ -286,6 +293,8 @@ export function SalesHistory({
       sale.dueDate ? todayInputValue(new Date(sale.dueDate)) : ""
     );
     setDraftPaid(String(sale.paidAmount));
+    setDraftMixedTransfer("50");
+    setDraftDualUsd("");
     setMessage({});
     setEditOpen(true);
   }
@@ -325,6 +334,32 @@ export function SalesHistory({
       setMessage({ error: "El adelanto no puede superar el total." });
       return;
     }
+    const draftMixedPct = Number(draftMixedTransfer);
+    if (
+      draftMethod === "MIXED" &&
+      draftStatus !== "OPEN" &&
+      (!Number.isFinite(draftMixedPct) ||
+        draftMixedPct < 0 ||
+        draftMixedPct > 100)
+    ) {
+      setMessage({ error: "El porcentaje de transferencia debe estar entre 0 y 100." });
+      return;
+    }
+    const draftDualUsdNum = parseFloat(draftDualUsd) || 0;
+    if (draftMethod === "DUAL" && draftStatus !== "OPEN") {
+      if (editSale.currency !== "CUP") {
+        setMessage({ error: "El pago doble moneda solo aplica a ventas en CUP." });
+        return;
+      }
+      if (draftDualUsdNum <= 0) {
+        setMessage({ error: "Indica los USD recibidos en el pago doble moneda." });
+        return;
+      }
+      if (draftDualUsdNum * usdToCupRate > draftTotal + 0.001) {
+        setMessage({ error: "La parte en USD supera el total de la venta." });
+        return;
+      }
+    }
 
     const formData = new FormData();
     formData.set("status", draftStatus);
@@ -339,8 +374,21 @@ export function SalesHistory({
     formData.set("dueDate", draftDueDate);
     formData.set(
       "paidAmount",
-      isCreditDraft ? String(parseFloat(draftPaid) || 0) : String(draftTotal)
+      isCreditDraft
+        ? String(parseFloat(draftPaid) || 0)
+        : draftMethod === "CREDIT" || draftMethod === "MIXED" || draftMethod === "DUAL"
+          ? String(draftTotal)
+          : String(draftTotal)
     );
+    if (draftMethod === "MIXED" && draftStatus !== "OPEN") {
+      const transfer = Math.min(100, Math.max(0, draftMixedPct));
+      formData.set("mixedTransferPercent", String(transfer));
+      formData.set("mixedCashPercent", String(Math.round((100 - transfer) * 100) / 100));
+    }
+    if (draftMethod === "DUAL" && draftStatus !== "OPEN") {
+      formData.set("dualUsdAmount", String(draftDualUsdNum));
+      formData.set("exchangeRate", String(usdToCupRate));
+    }
     for (const item of items) {
       formData.append("productId", item.productId);
       formData.append("quantity", item.quantity);
@@ -364,12 +412,37 @@ export function SalesHistory({
   function openSettle(sale: SaleHistoryRow) {
     setSettleSale(sale);
     setSettleMethod("CASH");
+    setSettleMixedTransfer("50");
+    setSettleDualUsd("");
     setMessage({});
   }
 
   function submitSettle(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!settleSale) return;
+    const settleMixedPct = Number(settleMixedTransfer);
+    if (
+      settleMethod === "MIXED" &&
+      (!Number.isFinite(settleMixedPct) || settleMixedPct < 0 || settleMixedPct > 100)
+    ) {
+      setMessage({ error: "El porcentaje de transferencia debe estar entre 0 y 100." });
+      return;
+    }
+    const settleDualNum = parseFloat(settleDualUsd) || 0;
+    if (settleMethod === "DUAL") {
+      if (settleSale.currency !== "CUP") {
+        setMessage({ error: "El pago doble moneda solo aplica a ventas en CUP." });
+        return;
+      }
+      if (settleDualNum <= 0) {
+        setMessage({ error: "Indica los USD recibidos en el pago doble moneda." });
+        return;
+      }
+      if (settleDualNum * usdToCupRate > settleSale.total + 0.001) {
+        setMessage({ error: "La parte en USD supera el total de la venta." });
+        return;
+      }
+    }
     const formData = new FormData();
     formData.set("status", "COMPLETED");
     formData.set("paymentMethod", settleMethod);
@@ -382,6 +455,15 @@ export function SalesHistory({
       settleSale.dueDate ? todayInputValue(new Date(settleSale.dueDate)) : ""
     );
     formData.set("paidAmount", String(settleSale.total));
+    if (settleMethod === "MIXED") {
+      const transfer = Math.min(100, Math.max(0, settleMixedPct));
+      formData.set("mixedTransferPercent", String(transfer));
+      formData.set("mixedCashPercent", String(Math.round((100 - transfer) * 100) / 100));
+    }
+    if (settleMethod === "DUAL") {
+      formData.set("dualUsdAmount", String(settleDualNum));
+      formData.set("exchangeRate", String(usdToCupRate));
+    }
     for (const item of settleSale.items) {
       formData.append("productId", item.productId);
       formData.append("quantity", String(item.quantity));
@@ -1142,8 +1224,57 @@ export function SalesHistory({
                     <SelectItem value="CASH">Efectivo</SelectItem>
                     <SelectItem value="TRANSFER">Transferencia</SelectItem>
                     <SelectItem value="CREDIT">Fiado</SelectItem>
+                    <SelectItem value="MIXED">Mixto (% transferencia + % efectivo)</SelectItem>
+                    <SelectItem value="DUAL">Doble moneda (USD + CUP)</SelectItem>
                   </SelectContent>
                 </Select>
+                {draftStatus !== "OPEN" && draftMethod === "MIXED" && (
+                  <div className="rounded-xl bg-muted/35 p-2.5 text-[0.65rem]">
+                    <Label className="text-[0.65rem] text-muted-foreground">
+                      % por transferencia (el resto en efectivo)
+                    </Label>
+                    <Input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="0.01"
+                      value={draftMixedTransfer}
+                      onChange={(event) => setDraftMixedTransfer(event.target.value)}
+                      className="mt-1 h-8"
+                    />
+                    <p className="mt-1 text-muted-foreground">
+                      Efectivo: {Math.round((100 - (Number(draftMixedTransfer) || 0)) * 100) / 100}% ·{" "}
+                      {formatMoney(
+                        (draftTotal * Math.max(0, 100 - (Number(draftMixedTransfer) || 0))) / 100,
+                        editSale?.currency ?? "CUP"
+                      )}
+                    </p>
+                  </div>
+                )}
+                {draftStatus !== "OPEN" && draftMethod === "DUAL" && (
+                  <div className="rounded-xl bg-muted/35 p-2.5 text-[0.65rem]">
+                    <Label className="text-[0.65rem] text-muted-foreground">
+                      USD recibidos (tasa {usdToCupRate} CUP/USD)
+                    </Label>
+                    <Input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={draftDualUsd}
+                      onChange={(event) => setDraftDualUsd(event.target.value)}
+                      className="mt-1 h-8"
+                    />
+                    <p className="mt-1 text-muted-foreground">
+                      Equivale a{" "}
+                      {formatMoney((parseFloat(draftDualUsd) || 0) * usdToCupRate, "CUP")} ·
+                      Resto:{" "}
+                      {formatMoney(
+                        Math.max(0, draftTotal - (parseFloat(draftDualUsd) || 0) * usdToCupRate),
+                        editSale?.currency ?? "CUP"
+                      )}
+                    </p>
+                  </div>
+                )}
               </div>
               <div className="space-y-1.5">
                 <Label className="text-xs">Fecha</Label>
@@ -1251,6 +1382,8 @@ export function SalesHistory({
                     {[
                       { value: "CASH", label: "Efectivo", icon: Banknote },
                       { value: "TRANSFER", label: "Transferencia", icon: CreditCard },
+                      { value: "MIXED", label: "Mixto", icon: CreditCard },
+                      { value: "DUAL", label: "Doble moneda", icon: Banknote },
                     ].map((option) => {
                       const Icon = option.icon;
                       return (
@@ -1271,6 +1404,39 @@ export function SalesHistory({
                       );
                     })}
                   </div>
+                  {settleMethod === "MIXED" && (
+                    <div className="rounded-xl bg-muted/35 p-2.5 text-[0.65rem]">
+                      <Label className="text-[0.65rem] text-muted-foreground">
+                        % por transferencia (el resto en efectivo)
+                      </Label>
+                      <Input
+                        type="number"
+                        min="0"
+                        max="100"
+                        step="0.01"
+                        value={settleMixedTransfer}
+                        onChange={(event) =>
+                          setSettleMixedTransfer(event.target.value)
+                        }
+                        className="mt-1 h-8"
+                      />
+                    </div>
+                  )}
+                  {settleMethod === "DUAL" && (
+                    <div className="rounded-xl bg-muted/35 p-2.5 text-[0.65rem]">
+                      <Label className="text-[0.65rem] text-muted-foreground">
+                        USD recibidos (tasa {usdToCupRate} CUP/USD)
+                      </Label>
+                      <Input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={settleDualUsd}
+                        onChange={(event) => setSettleDualUsd(event.target.value)}
+                        className="mt-1 h-8"
+                      />
+                    </div>
+                  )}
                 </div>
                 <div className="rounded-2xl bg-emerald-500/10 px-3 py-2.5 text-xs text-emerald-800 dark:text-emerald-200">
                   <div className="flex items-center justify-between">

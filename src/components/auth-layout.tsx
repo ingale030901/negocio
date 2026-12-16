@@ -4,10 +4,10 @@ import {
   Boxes,
   ReceiptText,
   ShieldCheck,
-  Store,
   Wallet,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { KchiinMark } from "@/components/kchiin-mark";
 
 const FEATURES = [
   {
@@ -18,7 +18,7 @@ const FEATURES = [
   {
     icon: Wallet,
     title: "Punto de venta y caja",
-    text: "Cobra en efectivo, transferencia o fiado con control de turnos.",
+    text: "Cobra en efectivo, transferencia, mixto, doble moneda o fiado con cierre por billetes.",
   },
   {
     icon: ReceiptText,
@@ -27,8 +27,8 @@ const FEATURES = [
   },
   {
     icon: BarChart3,
-    title: "Reportes y nómina",
-    text: "Ganancias reales, tendencias y pagos de empleados en un solo lugar.",
+    title: "Reportes y resumen diario",
+    text: "Ganancias reales, medios de pago, conteo de billetes y tendencias por período.",
   },
 ];
 
@@ -54,15 +54,15 @@ export function AuthLayout({
           <div className="pointer-events-none absolute bottom-10 -left-20 size-80 rounded-full bg-black/10 blur-3xl" />
 
           <div className="relative flex items-center gap-3">
-            <span className="flex size-12 items-center justify-center rounded-2xl bg-white/15 backdrop-blur">
-              <Store className="size-6" />
+            <span className="kchiin-mark flex size-12 items-center justify-center rounded-2xl text-primary-foreground shadow-[var(--shadow-button)]">
+              <KchiinMark className="size-6" />
             </span>
             <div>
-              <p className="font-heading text-lg leading-tight font-bold">
-                Mi Negocio
+              <p className="kchiin-wordmark font-heading text-lg leading-tight font-bold">
+                Kchiin
               </p>
-              <p className="text-[0.68rem] font-medium tracking-[0.16em] text-primary-foreground/70 uppercase">
-                ERP de tienda
+              <p className="text-[0.66rem] font-medium tracking-[0.17em] text-primary-foreground/70 uppercase">
+                Gestión de tienda
               </p>
             </div>
           </div>
@@ -72,11 +72,11 @@ export function AuthLayout({
               Todo tu negocio, en orden
             </p>
             <h1 className="mt-3 font-heading text-4xl leading-[1.08] font-bold tracking-tight">
-              Vende, controla y crece desde un solo panel.
+              Vende, controla y crece con Kchiin.
             </h1>
             <p className="mt-4 text-sm leading-relaxed text-primary-foreground/80">
-              Un ERP pensado para tiendas pequeñas: rápido, claro y con manejo
-              separado de CUP y USD.
+              Un ERP pensado para tiendas cubanas: rápido, claro, multiusuario y
+              con manejo separado de CUP y USD.
             </p>
           </div>
 
@@ -110,15 +110,15 @@ export function AuthLayout({
         <section className="flex flex-1 flex-col px-5 py-8 sm:px-10 lg:max-w-[520px] lg:justify-center lg:px-4">
           <div className="mb-8 flex items-center justify-between lg:hidden">
             <div className="flex items-center gap-2.5">
-              <span className="flex size-10 items-center justify-center rounded-2xl bg-[linear-gradient(135deg,var(--primary),color-mix(in_oklch,var(--chart-1)_55%,var(--primary)))] text-primary-foreground shadow-[var(--shadow-button)]">
-                <Store className="size-5" />
+              <span className="kchiin-mark flex size-10 items-center justify-center rounded-2xl text-primary-foreground shadow-[var(--shadow-button)]">
+                <KchiinMark className="size-5" />
               </span>
               <div>
-                <p className="font-heading text-[0.98rem] leading-tight font-bold">
-                  Mi Negocio
+                <p className="kchiin-wordmark font-heading text-[1rem] leading-tight font-bold">
+                  Kchiin
                 </p>
-                <p className="text-[0.62rem] font-medium tracking-[0.14em] text-muted-foreground uppercase">
-                  ERP de tienda
+                <p className="text-[0.62rem] font-medium tracking-[0.15em] text-muted-foreground uppercase">
+                  Gestión de tienda
                 </p>
               </div>
             </div>

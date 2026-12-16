@@ -12,6 +12,11 @@ import {
 } from "@/lib/finance";
 import { ensureInventorySetup } from "@/lib/inventory";
 import { ensureAutoTaxes } from "@/lib/tax";
+import {
+  addSalePaymentToMix,
+  emptyPaymentMix,
+  type PaymentMix,
+} from "@/lib/payments";
 import type { Currency } from "@/lib/types";
 
 type MovementRow = {
@@ -101,7 +106,11 @@ export async function getDashboardStats() {
   ] = await Promise.all([
     prisma.movement.findMany({
       where: { type: "SALE", status: { not: "CANCELLED" } },
-      include: { items: { include: { product: true } }, customer: true },
+      include: {
+        items: { include: { product: true } },
+        customer: true,
+        payments: true,
+      },
       orderBy: [{ date: "desc" }, { createdAt: "desc" }],
     }),
     prisma.movement.findMany({
@@ -449,22 +458,14 @@ export async function getDashboardStats() {
     )
     .slice(0, 5);
 
-  const paymentBreakdown: Record<
-    Currency,
-    { CASH: number; TRANSFER: number; CREDIT: number }
-  > = {
-    CUP: { CASH: 0, TRANSFER: 0, CREDIT: 0 },
-    USD: { CASH: 0, TRANSFER: 0, CREDIT: 0 },
-  };
+  const paymentBreakdown: PaymentMix = emptyPaymentMix();
   for (const sale of monthlySales) {
-    if (sale.currency !== "USD" && sale.currency !== "CUP") continue;
-    const method =
-      sale.paymentMethod === "TRANSFER"
-        ? "TRANSFER"
-        : sale.paymentMethod === "CREDIT"
-          ? "CREDIT"
-          : "CASH";
-    paymentBreakdown[sale.currency][method] += movementTotal(sale);
+    addSalePaymentToMix(paymentBreakdown, {
+      currency: sale.currency,
+      paymentMethod: sale.paymentMethod,
+      total: movementTotal(sale),
+      payments: sale.payments,
+    });
   }
 
   const expenseByCategory = new Map<string, { CUP: number; USD: number }>();

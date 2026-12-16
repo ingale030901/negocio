@@ -4,6 +4,7 @@ import { History, ScanBarcode } from "lucide-react";
 import { prisma } from "@/lib/prisma";
 import { connection } from "next/server";
 import { getCashOpen, getCustomerLedger } from "@/lib/finance";
+import { currentUsdToCupRate } from "@/lib/auth";
 import { ensureInventorySetup } from "@/lib/inventory";
 import {
   maxProducibleFromRequirements,
@@ -23,7 +24,7 @@ async function getPOSData() {
   try {
     await connection();
     const inventory = await ensureInventorySetup();
-    const [products, recipes, levels, ledger, cash, employees] = await Promise.all([
+    const [products, recipes, levels, ledger, cash, employees, usdToCupRate] = await Promise.all([
       prisma.product.findMany({
         include: {
           category: true,
@@ -45,6 +46,7 @@ async function getPOSData() {
         orderBy: { name: "asc" },
         select: { id: true, name: true, position: true },
       }),
+      currentUsdToCupRate(),
     ]);
 
     const unitByProduct = unitMapOf(products);
@@ -112,6 +114,7 @@ async function getPOSData() {
       employees,
       cashOpen: Boolean(cash),
       today: todayInputValue(),
+      usdToCupRate,
     };
   } catch {
     return null;
@@ -136,6 +139,7 @@ async function POSContent() {
       employees={data.employees}
       cashOpen={data.cashOpen}
       today={data.today}
+      usdToCupRate={data.usdToCupRate}
     />
   );
 }

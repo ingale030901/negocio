@@ -14,14 +14,14 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "Mi Negocio — ERP para tu tienda",
-    template: "%s · Mi Negocio",
+    default: "Kchiin — Gestión de tienda",
+    template: "%s · Kchiin",
   },
   description:
     "Punto de venta, inventario, compras, clientes, gastos, caja y reportes para tu tienda.",
-  applicationName: "Mi Negocio",
+  applicationName: "Kchiin",
   appleWebApp: {
-    title: "Mi Negocio",
+    title: "Kchiin",
     capable: true,
     statusBarStyle: "default",
   },
@@ -29,8 +29,8 @@ export const metadata: Metadata = {
 
 export const viewport: Viewport = {
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#f5f1e8" },
-    { media: "(prefers-color-scheme: dark)", color: "#1b211e" },
+    { media: "(prefers-color-scheme: light)", color: "#f4efe4" },
+    { media: "(prefers-color-scheme: dark)", color: "#17211e" },
   ],
   width: "device-width",
   initialScale: 1,

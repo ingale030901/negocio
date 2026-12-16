@@ -1,6 +1,11 @@
 export type Currency = "USD" | "CUP";
 export type MovementType = "SALE" | "PURCHASE" | "LOSS";
-export type PaymentMethod = "CASH" | "TRANSFER" | "CREDIT";
+export type PaymentMethod =
+  | "CASH"
+  | "TRANSFER"
+  | "CREDIT"
+  | "MIXED"
+  | "DUAL";
 export type SaleStatus = "COMPLETED" | "OPEN" | "CANCELLED";
 export type WarehouseType = "WAREHOUSE" | "STORE" | "PRODUCTION";
 export type ProductType = "SIMPLE" | "ELABORATED" | "INPUT" | "SERVICE";
@@ -82,18 +87,36 @@ export const STOCK_MOVEMENT_LABELS: Record<string, string> = {
   ADJUSTMENT: "Ajuste",
 };
 
-export const PAYMENT_METHODS: PaymentMethod[] = ["CASH", "TRANSFER", "CREDIT"];
+export const PAYMENT_METHODS: PaymentMethod[] = [
+  "CASH",
+  "TRANSFER",
+  "CREDIT",
+  "MIXED",
+  "DUAL",
+];
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   CASH: "Efectivo",
   TRANSFER: "Transferencia",
   CREDIT: "Fiado",
+  MIXED: "Mixto",
+  DUAL: "Doble moneda",
 };
 
 export const PAYMENT_METHOD_SHORT: Record<PaymentMethod, string> = {
   CASH: "Efectivo",
   TRANSFER: "Transfer.",
   CREDIT: "Fiado",
+  MIXED: "Mixto",
+  DUAL: "2 monedas",
+};
+
+export const PAYMENT_METHOD_DESCRIPTIONS: Record<PaymentMethod, string> = {
+  CASH: "Cobro total en efectivo (CUP o USD).",
+  TRANSFER: "Cobro total por transferencia bancaria.",
+  CREDIT: "Venta fiada: se cobra después o con adelanto.",
+  MIXED: "Parte por transferencia y parte en efectivo (porcentajes).",
+  DUAL: "Parte en USD a la tasa de toque y el resto en CUP.",
 };
 
 export const EXPENSE_CATEGORIES = [
@@ -456,5 +479,11 @@ export function isCurrency(value: string): value is Currency {
 }
 
 export function isPaymentMethod(value: string): value is PaymentMethod {
-  return value === "CASH" || value === "TRANSFER" || value === "CREDIT";
+  return (
+    value === "CASH" ||
+    value === "TRANSFER" ||
+    value === "CREDIT" ||
+    value === "MIXED" ||
+    value === "DUAL"
+  );
 }
