@@ -36,6 +36,7 @@ import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
 import { ToneBadge } from "@/components/tone-badge";
 import { TrendChart } from "@/components/trend-chart";
+import { ExportButtons } from "@/components/export-buttons";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -1258,7 +1259,9 @@ async function ReportsContent({
         <Card>
           <CardHeader>
             <CardTitle>Métodos de pago</CardTitle>
-            <CardDescription>Cómo cobraron tus clientes.</CardDescription>
+            <CardDescription>
+              Cómo cobraron tus clientes, separado por moneda y forma de pago.
+            </CardDescription>
           </CardHeader>
           <CardContent className="space-y-3">
             {CURRENCIES.map((currency) => {
@@ -1317,8 +1320,9 @@ async function ReportsContent({
             })}
             <p className="rounded-xl bg-muted/30 px-2.5 py-2 text-[0.6rem] text-muted-foreground">
               <CreditCard className="mr-1 inline size-3" />
-              Mixto reparte el cobro entre transferencia y efectivo; doble moneda
-              combina USD a la tasa de toque con el resto en CUP.
+              Mixto suma su parte en efectivo a Efectivo y su parte por
+              transferencia a Transferencia. Doble moneda suma lo recibido en
+              USD al bloque USD y lo recibido en CUP al bloque CUP.
             </p>
           </CardContent>
         </Card>
@@ -1598,11 +1602,12 @@ async function ReportsContent({
   );
 }
 
-export default function ReportsPage({
+export default async function ReportsPage({
   searchParams,
 }: {
   searchParams: Promise<{ periodo?: string }>;
 }) {
+  const params = await searchParams;
   return (
     <AppShell>
       <PageHeader
@@ -1610,6 +1615,16 @@ export default function ReportsPage({
         eyebrow="Análisis"
         title="Reportes y decisiones"
         subtitle="Tu situación real, el análisis por período y lo que conviene hacer ahora para vender más y perder menos."
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <ExportButtons
+              report="reporte-periodo"
+              params={{ periodo: params.periodo }}
+              label="Período"
+            />
+            <ExportButtons report="resumen-diario" label="Resumen diario" />
+          </div>
+        }
       />
       <Suspense fallback={<LoadingState rows={4} />}>
         <ReportsContent searchParams={searchParams} />

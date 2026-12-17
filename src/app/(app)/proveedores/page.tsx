@@ -6,6 +6,7 @@ import { movementTotal } from "@/lib/finance";
 import { formatMoney } from "@/lib/format";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
+import { ExportButtons } from "@/components/export-buttons";
 import { StatCard } from "@/components/stat-card";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
@@ -108,6 +109,7 @@ export default function SuppliersPage() {
         eyebrow="Personas"
         title="Proveedores"
         subtitle="Guarda contactos y consulta cuánto has comprado a cada proveedor."
+        action={<ExportButtons report="proveedores" />}
       />
       <Suspense fallback={<LoadingState rows={4} />}>
         <SuppliersContent />

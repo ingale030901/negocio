@@ -10,6 +10,7 @@ import { prisma } from "@/lib/prisma";
 import { formatDate, formatMoney } from "@/lib/format";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
+import { ExportButtons } from "@/components/export-buttons";
 import { StatCard } from "@/components/stat-card";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
@@ -141,6 +142,7 @@ export default function TaxesPage() {
         eyebrow="Operaciones"
         title="Impuestos"
         subtitle="Programa tus obligaciones, mira cuánto debes apartar cada día y marca cada pago."
+        action={<ExportButtons report="impuestos" />}
       />
       <Suspense fallback={<LoadingState rows={4} />}>
         <TaxesContent />

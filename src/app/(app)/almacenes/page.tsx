@@ -16,6 +16,7 @@ import { PageHeader } from "@/components/page-header";
 import { StatCard } from "@/components/stat-card";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
+import { ExportButtons } from "@/components/export-buttons";
 import { NewWarehouseButton } from "./warehouse-dialog";
 import { WarehousesOverviewClient } from "./WarehousesOverviewClient";
 
@@ -204,7 +205,12 @@ export default function WarehousesPage() {
         eyebrow="Inventario"
         title="Almacenes"
         subtitle="Cada almacén tiene su propio catálogo y su stock. Gestiona el IPV desde su propia pestaña y entra en cada almacén para crear productos, registrar entradas, dar salidas o transferir mercancía."
-        action={<NewWarehouseButton />}
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <ExportButtons report="almacenes" label="Inventario" />
+            <NewWarehouseButton />
+          </div>
+        }
       />
       <Suspense fallback={<LoadingState rows={4} />}>
         <WarehousesContent />

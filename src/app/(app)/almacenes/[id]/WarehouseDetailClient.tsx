@@ -60,6 +60,7 @@ import {
 } from "@/lib/recipe-tree";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
+import { ExportButtons } from "@/components/export-buttons";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -515,6 +516,7 @@ export function WarehouseDetailClient({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <ExportButtons report="almacen" params={{ id: warehouse.id }} />
             {!embedded && (
               <Button
                 variant="outline"
@@ -944,6 +946,11 @@ export function WarehouseDetailClient({
               </p>
             </div>
             <ToneBadge tone="default">{visibleMovements.length}</ToneBadge>
+            <ExportButtons
+              report="movimientos"
+              params={{ warehouseId: warehouse.id }}
+              label="Movimientos"
+            />
           </div>
 
           <div className="flex flex-wrap gap-1 border-b border-border/50 bg-muted/25 px-3 py-2">

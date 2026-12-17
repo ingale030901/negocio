@@ -746,6 +746,7 @@ export async function createMovement(type: MovementType, formData: FormData) {
           mixedCashPercentRaw: optionalNumber(formData, "mixedCashPercent"),
           mixedTransferPercentRaw: optionalNumber(formData, "mixedTransferPercent"),
           dualUsdRaw: optionalNumber(formData, "dualUsdAmount"),
+          dualCupRaw: optionalNumber(formData, "dualCupAmount"),
           exchangeRateRaw: optionalNumber(formData, "exchangeRate"),
           fallbackRate,
         });
@@ -1039,6 +1040,7 @@ export async function updateSale(id: string, formData: FormData) {
         mixedCashPercentRaw: optionalNumber(formData, "mixedCashPercent"),
         mixedTransferPercentRaw: optionalNumber(formData, "mixedTransferPercent"),
         dualUsdRaw: optionalNumber(formData, "dualUsdAmount"),
+        dualCupRaw: optionalNumber(formData, "dualCupAmount"),
         exchangeRateRaw: optionalNumber(formData, "exchangeRate"),
         fallbackRate,
       });
@@ -1208,12 +1210,14 @@ export async function cancelSale(id: string) {
           employeeId: movement.employeeId,
         });
       }
+      await tx.movementPayment.deleteMany({ where: { movementId: id } });
       await tx.movement.update({
         where: { id },
         data: { status: "CANCELLED", paidAmount: 0 },
       });
     });
 
+    await refreshDailySummary(movement.date);
     revalidateBusiness();
     return { ok: true };
   } catch {
@@ -1255,6 +1259,7 @@ export async function deleteMovement(id: string) {
       await tx.movement.delete({ where: { id } });
     });
 
+    await refreshDailySummary(movement.date);
     revalidateBusiness();
     return { ok: true };
   } catch {

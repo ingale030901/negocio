@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { formatMoney } from "@/lib/format";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
+import { ExportButtons } from "@/components/export-buttons";
 import { StatCard } from "@/components/stat-card";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
@@ -175,6 +176,7 @@ export default function ElaboracionPage() {
         eyebrow="Inventario"
         title="Área de elaboración"
         subtitle="Gestiona las fichas técnicas de tus productos del menú y calcula cuántos puedes elaborar con los insumos disponibles."
+        action={<ExportButtons report="elaboracion" />}
       />
       <Suspense fallback={<LoadingState rows={4} />}>
         <ElaboracionContent />

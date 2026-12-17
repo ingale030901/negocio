@@ -62,7 +62,14 @@ export type SaleLikeForMix = {
   currency: string;
   paymentMethod: string;
   total: number;
-  payments?: { method: string; amount: number }[];
+  payments?: {
+    method: string;
+    amount: number;
+    cashAmount?: number | null;
+    transferAmount?: number | null;
+    usdAmount?: number | null;
+    cupAmount?: number | null;
+  }[];
 };
 
 export function addSalePaymentToMix(mix: PaymentMix, sale: SaleLikeForMix) {
@@ -72,6 +79,26 @@ export function addSalePaymentToMix(mix: PaymentMix, sale: SaleLikeForMix) {
   const rows = sale.payments ?? [];
   if (rows.length > 0) {
     for (const row of rows) {
+      if (row.method === "MIXED") {
+        if (row.cashAmount != null || row.transferAmount != null) {
+          // El cobro mixto suma su parte en efectivo y su parte por transferencia.
+          bucket.CASH += Number(row.cashAmount ?? 0);
+          bucket.TRANSFER += Number(row.transferAmount ?? 0);
+        } else {
+          bucket.MIXED += Number(row.amount) || 0;
+        }
+        continue;
+      }
+      if (row.method === "DUAL") {
+        if (row.usdAmount != null || row.cupAmount != null) {
+          // Doble moneda: se recauda por separado en USD y en CUP.
+          mix.CUP.CASH += Number(row.cupAmount ?? 0);
+          mix.USD.CASH += Number(row.usdAmount ?? 0);
+        } else {
+          bucket.DUAL += Number(row.amount) || 0;
+        }
+        continue;
+      }
       const method = PAYMENT_METHODS.includes(row.method as PaymentMethod)
         ? (row.method as PaymentMethod)
         : "CASH";
@@ -106,6 +133,7 @@ export type BuildPaymentInput = {
   mixedCashPercentRaw?: number;
   mixedTransferPercentRaw?: number;
   dualUsdRaw?: number;
+  dualCupRaw?: number;
   exchangeRateRaw?: number;
   fallbackRate: number;
 };
@@ -171,7 +199,7 @@ export function buildSalePayment(
     };
   }
 
-  // DUAL: parte en USD a la tasa de toque y el resto en CUP.
+  // DUAL: parte en USD a la tasa de toque y resto en CUP, ambos montos editables.
   if (currency !== "CUP") {
     return {
       error: "El pago en doble moneda solo está disponible para ventas en CUP.",
@@ -189,13 +217,26 @@ export function buildSalePayment(
     return { error: "La tasa de cambio USD→CUP no es válida." };
   }
   const usdValue = round2(usdAmount * exchangeRate);
-  if (usdValue > amount + 0.01) {
+  const hasCupInput =
+    input.dualCupRaw !== undefined && Number.isFinite(input.dualCupRaw);
+  const cupAmount = hasCupInput
+    ? round2(input.dualCupRaw as number)
+    : round2(Math.max(0, amount - usdValue));
+  if (cupAmount < 0) {
     return {
-      error:
-        "La parte pagada en USD supera el total de la venta. Ajusta la cantidad de dólares.",
+      error: "El monto recibido en CUP no puede ser negativo.",
     };
   }
-  const cupAmount = round2(Math.max(0, amount - usdValue));
+  const received = round2(usdValue + cupAmount);
+  if (Math.abs(received - amount) > 0.01 + 1e-6) {
+    const difference = round2(amount - received);
+    return {
+      error:
+        difference > 0
+          ? `El pago doble moneda no cubre el total: faltan ${difference.toFixed(2)} CUP.`
+          : `El pago doble moneda supera el total: sobran ${Math.abs(difference).toFixed(2)} CUP.`,
+    };
+  }
   return {
     paidAmount: amount,
     row: {

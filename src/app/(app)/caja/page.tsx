@@ -6,6 +6,7 @@ import { getCashSessions } from "@/lib/finance";
 import { formatDateTime, formatMoney, formatTime } from "@/lib/format";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
+import { ExportButtons } from "@/components/export-buttons";
 import { StatCard } from "@/components/stat-card";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
@@ -164,6 +165,7 @@ export default function CashPage() {
         eyebrow="Día a día"
         title="Caja"
         subtitle="Abre el turno con tu fondo inicial, elige al responsable y deja que la caja se cierre sola a la hora que quieras."
+        action={<ExportButtons report="caja" />}
       />
       <Suspense fallback={<LoadingState rows={3} />}>
         <CashContent />

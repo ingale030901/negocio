@@ -52,6 +52,12 @@ export async function proxy(request: NextRequest) {
   );
 
   if (!hasSession && !isPublic) {
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json(
+        { error: "No autenticado. Inicia sesión para continuar." },
+        { status: 401 }
+      );
+    }
     const url = request.nextUrl.clone();
     url.pathname = "/login";
     url.search = "";

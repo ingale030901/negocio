@@ -2792,7 +2792,28 @@ async function main() {
       addCurrency(salesTotal, sale.currency, total);
       if (sale.payments.length > 0) {
         for (const row of sale.payments) {
-          addLine("SALE", row.method, sale.currency, Number(row.amount));
+          if (row.method === "MIXED") {
+            if (row.cashAmount != null || row.transferAmount != null) {
+              addLine("SALE", "CASH", sale.currency, Number(row.cashAmount ?? 0));
+              addLine(
+                "SALE",
+                "TRANSFER",
+                sale.currency,
+                Number(row.transferAmount ?? 0)
+              );
+            } else {
+              addLine("SALE", row.method, sale.currency, Number(row.amount));
+            }
+          } else if (row.method === "DUAL") {
+            if (row.usdAmount != null || row.cupAmount != null) {
+              addLine("SALE", "CASH", "CUP", Number(row.cupAmount ?? 0));
+              addLine("SALE", "CASH", "USD", Number(row.usdAmount ?? 0));
+            } else {
+              addLine("SALE", row.method, sale.currency, Number(row.amount));
+            }
+          } else {
+            addLine("SALE", row.method, sale.currency, Number(row.amount));
+          }
         }
       } else {
         addLine("SALE", sale.paymentMethod, sale.currency, total);

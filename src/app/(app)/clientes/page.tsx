@@ -4,6 +4,7 @@ import { getCustomerLedger } from "@/lib/finance";
 import { formatMoney, todayInputValue } from "@/lib/format";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
+import { ExportButtons } from "@/components/export-buttons";
 import { StatCard } from "@/components/stat-card";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
@@ -99,6 +100,7 @@ export default function CustomersPage() {
         eyebrow="Personas"
         title="Clientes y fiados"
         subtitle="Lleva la cartera al día: registra clientes, anota fiados y cobra sus deudas."
+        action={<ExportButtons report="clientes" />}
       />
       <Suspense fallback={<LoadingState rows={4} />}>
         <CustomersContent />

@@ -15,6 +15,7 @@ import { movementTotal } from "@/lib/finance";
 import { formatMoney, todayInputValue } from "@/lib/format";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
+import { ExportButtons } from "@/components/export-buttons";
 import { StatCard } from "@/components/stat-card";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
@@ -232,12 +233,15 @@ export default function PurchasesPage() {
         title="Compras"
         subtitle="Registra la entrada de mercancía, controla tu inversión y asóciala a cada proveedor."
         action={
-          <Button asChild variant="outline">
-            <Link href="/proveedores">
-              <Truck />
-              Proveedores
-            </Link>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <ExportButtons report="compras" />
+            <Button asChild variant="outline">
+              <Link href="/proveedores">
+                <Truck />
+                Proveedores
+              </Link>
+            </Button>
+          </div>
         }
       />
       <Suspense fallback={<LoadingState rows={3} />}>

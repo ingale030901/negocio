@@ -13,6 +13,7 @@ import { connection } from "next/server";
 import { formatDate, formatMoney, daysUntil } from "@/lib/format";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
+import { ExportButtons } from "@/components/export-buttons";
 import { StatCard } from "@/components/stat-card";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
@@ -257,6 +258,7 @@ export default function ExpirationsPage() {
         eyebrow="Inventario"
         title="Vencimientos"
         subtitle="Anticípate a la caducidad: vende primero lo que está por vencer y evita pérdidas."
+        action={<ExportButtons report="vencimientos" />}
       />
       <Suspense fallback={<LoadingState rows={4} />}>
         <ExpirationsContent />

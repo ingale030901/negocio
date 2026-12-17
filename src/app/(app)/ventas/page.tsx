@@ -14,6 +14,7 @@ import { StatCard } from "@/components/stat-card";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
 import { Button } from "@/components/ui/button";
+import { ExportButtons } from "@/components/export-buttons";
 import { SalesHistory } from "./SalesHistory";
 
 async function getSalesData() {
@@ -23,7 +24,11 @@ async function getSalesData() {
     const [sales, customers, products, usdToCupRate] = await Promise.all([
       prisma.movement.findMany({
         where: { type: "SALE" },
-        include: { items: { include: { product: true } }, customer: true },
+        include: {
+          items: { include: { product: true } },
+          customer: true,
+          payments: true,
+        },
         orderBy: [{ date: "desc" }, { createdAt: "desc" }],
       }),
       prisma.customer.findMany({ orderBy: { name: "asc" } }),
@@ -74,6 +79,16 @@ async function getSalesData() {
           sale.status === "CANCELLED"
             ? 0
             : Math.max(0, total - Number(sale.paidAmount)),
+        payments: sale.payments.map((payment) => ({
+          method: payment.method,
+          cashAmount: payment.cashAmount,
+          transferAmount: payment.transferAmount,
+          cashPercent: payment.cashPercent,
+          transferPercent: payment.transferPercent,
+          usdAmount: payment.usdAmount,
+          cupAmount: payment.cupAmount,
+          exchangeRate: payment.exchangeRate,
+        })),
         items: sale.items.map((item) => ({
           id: item.id,
           productId: item.productId,
@@ -197,12 +212,15 @@ export default function SalesPage() {
         title="Ventas"
         subtitle="Historial completo, órdenes abiertas, notas y devoluciones antes de cerrar el cobro."
         action={
-          <Button asChild>
-            <Link href="/vender">
-              <Plus />
-              Nueva venta
-            </Link>
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <ExportButtons report="ventas" />
+            <Button asChild>
+              <Link href="/vender">
+                <Plus />
+                Nueva venta
+              </Link>
+            </Button>
+          </div>
         }
       />
       <Suspense fallback={<LoadingState rows={3} />}>

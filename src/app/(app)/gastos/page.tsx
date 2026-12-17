@@ -5,6 +5,7 @@ import { connection } from "next/server";
 import { formatMoney, todayInputValue } from "@/lib/format";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
+import { ExportButtons } from "@/components/export-buttons";
 import { StatCard } from "@/components/stat-card";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
@@ -110,6 +111,7 @@ export default function ExpensesPage() {
         eyebrow="Operaciones"
         title="Gastos"
         subtitle="Registra alquiler, salarios, servicios y todo lo que sale de tu caja."
+        action={<ExportButtons report="gastos" />}
       />
       <Suspense fallback={<LoadingState rows={3} />}>
         <ExpensesContent />

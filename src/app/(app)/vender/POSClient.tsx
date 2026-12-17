@@ -143,6 +143,7 @@ export function POSClient({
   const [downpayment, setDownpayment] = useState("");
   const [mixedTransferPercent, setMixedTransferPercent] = useState("50");
   const [dualUsd, setDualUsd] = useState("");
+  const [dualCup, setDualCup] = useState("");
   const [notes, setNotes] = useState("");
   const [date, setDate] = useState(today);
   const [message, setMessage] = useState<{ error?: string; success?: string }>({});
@@ -216,8 +217,18 @@ export function POSClient({
   const mixedCashAmount = Math.round((total * mixedCashPct) / 100 * 100) / 100;
   const mixedTransferAmount = Math.round((total - mixedCashAmount) * 100) / 100;
   const dualUsdNumber = Math.max(0, Number(dualUsd) || 0);
-  const dualUsdValue = Math.round(dualUsdNumber * usdToCupRate * 100) / 100;
-  const dualCupRemainder = Math.round(Math.max(0, total - dualUsdValue) * 100) / 100;
+  const dualUsdRounded = Math.round(dualUsdNumber * 100) / 100;
+  const dualCupParsed =
+    dualCup === "" ? null : Math.round((Number(dualCup) || 0) * 100) / 100;
+  const dualUsdValue =
+    Math.round(dualUsdRounded * usdToCupRate * 100) / 100;
+  const dualCupRounded =
+    dualCupParsed === null
+      ? Math.round(Math.max(0, total - dualUsdValue) * 100) / 100
+      : dualCupParsed;
+  const dualReceived =
+    Math.round((dualUsdValue + dualCupRounded) * 100) / 100;
+  const dualDifference = Math.round((total - dualReceived) * 100) / 100;
 
   function switchCurrency(next: Currency) {
     if (cart.length > 0) return;
@@ -284,6 +295,7 @@ export function POSClient({
     setDownpayment("");
     setMixedTransferPercent("50");
     setDualUsd("");
+    setDualCup("");
     setNotes("");
     setMessage({});
   }
@@ -347,15 +359,24 @@ export function POSClient({
         });
         return;
       }
-      if (dualUsdNumber <= 0) {
+      if (!(dualUsdRounded > 0)) {
         setMessage({
           error: "Indica cuántos USD entrega el cliente en el pago doble moneda.",
         });
         return;
       }
-      if (dualUsdValue > total + 0.001) {
+      if (dualCupRounded < 0) {
         setMessage({
-          error: "La parte en USD supera el total de la venta.",
+          error: "El monto recibido en CUP no puede ser negativo.",
+        });
+        return;
+      }
+      if (Math.abs(dualDifference) > 0.01) {
+        setMessage({
+          error:
+            dualDifference > 0
+              ? `El pago doble moneda no cubre el total: faltan ${formatMoney(dualDifference, "CUP")}.`
+              : `El pago doble moneda supera el total: sobran ${formatMoney(-dualDifference, "CUP")}.`,
         });
         return;
       }
@@ -377,7 +398,8 @@ export function POSClient({
       formData.set("mixedCashPercent", String(mixedCashPct));
     }
     if (effectiveMethod === "DUAL") {
-      formData.set("dualUsdAmount", String(dualUsdNumber));
+      formData.set("dualUsdAmount", String(dualUsdRounded));
+      formData.set("dualCupAmount", String(dualCupRounded));
       formData.set("exchangeRate", String(usdToCupRate));
     }
     formData.set("date", date);
@@ -401,7 +423,7 @@ export function POSClient({
       effectiveMethod === "MIXED"
         ? `${mixedCashPct}% efectivo · ${mixedTransferPct}% transferencia`
         : effectiveMethod === "DUAL"
-          ? `${dualUsdNumber} USD × ${usdToCupRate} · ${formatMoney(dualCupRemainder, "CUP")} en CUP`
+          ? `${dualUsdRounded} USD × ${usdToCupRate} + ${formatMoney(dualCupRounded, "CUP")}`
           : undefined;
 
     startTransition(async () => {
@@ -425,6 +447,7 @@ export function POSClient({
       setDownpayment("");
       setMixedTransferPercent("50");
       setDualUsd("");
+      setDualCup("");
       setNotes("");
       setMessage({});
       router.refresh();
@@ -836,29 +859,54 @@ export function POSClient({
                       </p>
                     ) : (
                       <>
-                        <div className="space-y-1">
-                          <Label
-                            htmlFor="dual-usd"
-                            className="text-[0.68rem] text-muted-foreground"
-                          >
-                            USD recibidos (tasa {usdToCupRate} CUP/USD)
-                          </Label>
-                          <Input
-                            id="dual-usd"
-                            type="number"
-                            inputMode="decimal"
-                            step="0.01"
-                            min="0"
-                            value={dualUsd}
-                            onChange={(event) => setDualUsd(event.target.value)}
-                            placeholder="0.00"
-                            className="h-9"
-                          />
+                        <div className="grid grid-cols-2 gap-2">
+                          <div className="space-y-1">
+                            <Label
+                              htmlFor="dual-usd"
+                              className="text-[0.68rem] text-muted-foreground"
+                            >
+                              USD recibidos
+                            </Label>
+                            <Input
+                              id="dual-usd"
+                              type="number"
+                              inputMode="decimal"
+                              step="0.01"
+                              min="0"
+                              value={dualUsd}
+                              onChange={(event) =>
+                                setDualUsd(event.target.value)
+                              }
+                              placeholder="0.00"
+                              className="h-9"
+                            />
+                          </div>
+                          <div className="space-y-1">
+                            <Label
+                              htmlFor="dual-cup"
+                              className="text-[0.68rem] text-muted-foreground"
+                            >
+                              CUP recibidos
+                            </Label>
+                            <Input
+                              id="dual-cup"
+                              type="number"
+                              inputMode="decimal"
+                              step="0.01"
+                              min="0"
+                              value={dualCup}
+                              onChange={(event) =>
+                                setDualCup(event.target.value)
+                              }
+                              placeholder={Math.max(0, total - dualUsdValue).toFixed(2)}
+                              className="h-9"
+                            />
+                          </div>
                         </div>
                         <div className="space-y-0.5 text-[0.68rem]">
                           <p className="flex justify-between gap-2">
                             <span className="text-muted-foreground">
-                              Equivalente USD
+                              Equivalente en CUP (tasa {usdToCupRate})
                             </span>
                             <span className="font-semibold tabular-nums">
                               {formatMoney(dualUsdValue, "CUP")}
@@ -866,13 +914,34 @@ export function POSClient({
                           </p>
                           <p className="flex justify-between gap-2">
                             <span className="text-muted-foreground">
-                              Resto en efectivo CUP
+                              Total recibido
                             </span>
                             <span className="font-semibold tabular-nums">
-                              {formatMoney(dualCupRemainder, "CUP")}
+                              {formatMoney(dualReceived, "CUP")}
                             </span>
                           </p>
+                          <p
+                            className={cn(
+                              "font-medium",
+                              dualCupRounded < 0 ||
+                                Math.abs(dualDifference) > 0.01
+                                ? "text-destructive"
+                                : "text-emerald-600 dark:text-emerald-400"
+                            )}
+                          >
+                            {dualCupRounded < 0
+                              ? "El monto en CUP no puede ser negativo."
+                              : Math.abs(dualDifference) <= 0.01
+                                ? "Cobro exacto"
+                                : dualDifference > 0
+                                  ? `Faltan: ${formatMoney(dualDifference, "CUP")}`
+                                  : `Sobran: ${formatMoney(-dualDifference, "CUP")}`}
+                          </p>
                         </div>
+                        <p className="text-[0.6rem] text-muted-foreground">
+                          Se guarda por separado lo recaudado en USD y lo
+                          recaudado en CUP.
+                        </p>
                       </>
                     )}
                   </div>

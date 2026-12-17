@@ -10,6 +10,7 @@ import { prisma } from "@/lib/prisma";
 import { formatMoney } from "@/lib/format";
 import { AppShell } from "@/components/app-shell";
 import { PageHeader } from "@/components/page-header";
+import { ExportButtons } from "@/components/export-buttons";
 import { StatCard } from "@/components/stat-card";
 import { EmptyState } from "@/components/empty-state";
 import { LoadingState } from "@/components/loading-state";
@@ -193,6 +194,7 @@ export default function EmployeesPage() {
         eyebrow="Personas"
         title="Empleados y turnos"
         subtitle="Organiza a tu equipo, programa turnos, controla salarios y registra cada pago."
+        action={<ExportButtons report="empleados" />}
       />
       <Suspense fallback={<LoadingState rows={4} />}>
         <EmployeesContent />
